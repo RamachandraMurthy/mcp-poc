@@ -1,22 +1,25 @@
 {
-  "name": "mcp-apps-poc",
+  "name": "mcp-beans",
   "version": "1.0.0",
-  "description": "Learning project: how MCP Apps work.",
-  "main": "dist/server-v1.js",
+  "description": "A hands-on tour of modern MCP features (MCP Apps, Elicitation, Tasks, Skills) built around a coffee shop: an MCP server plus a chatbot host you can watch under the hood.",
   "scripts": {
-    "v1": "tsx src/server-v1.ts",
+    "start": "tsx --env-file-if-exists=.env src/host/index.ts",
+    "chat": "tsx --env-file-if-exists=.env src/host/index.ts",
+    "inspect": "npx @modelcontextprotocol/inspector@latest npx tsx src/server/index.ts",
     "typecheck": "tsc --noEmit",
-    "inspect:v1": "npx @modelcontextprotocol/inspector@latest npx tsx src/server-v1.ts",
-    "demo:v1": "tsx src/demo-client-v1.ts",
-    "chat": "tsx --env-file-if-exists=.env src/chatbot/server.ts",
-    "chat:v1": "tsx --env-file-if-exists=.env src/chatbot/server.ts mcp-servers.v1.json",
-    "inspect:v2": "npx @modelcontextprotocol/inspector@latest npx tsx src/server-v2.ts",
+    "check": "tsx scripts/check-all.ts",
     "check:ui": "tsx scripts/check-ui-build.ts",
     "check:protocol": "tsx scripts/check-protocol.ts",
     "check:elicitation": "tsx scripts/check-elicitation.ts",
-    "check:tasks": "tsx scripts/check-tasks.ts"
+    "check:tasks": "tsx scripts/check-tasks.ts",
+    "check:skills": "tsx scripts/check-skills.ts"
   },
-  "keywords": [],
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-apps",
+    "claude"
+  ],
   "author": "",
   "license": "ISC",
   "dependencies": {
@@ -25,7 +28,6 @@
     "@modelcontextprotocol/core": "^2.4.0",
     "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@modelcontextprotocol/ext-tasks": "^0.2.3",
-    "@modelcontextprotocol/sdk": "^1.32.2",
     "@modelcontextprotocol/server": "^2.4.0",
     "dompurify": "^3.5.0",
     "express": "^5.3.0",

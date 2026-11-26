@@ -1,4 +1,4 @@
-// STEP 6 — Tasks (server side): a small, reusable runtime for the MCP Tasks extension
+// Tasks (server side): a small, reusable runtime for the MCP Tasks extension
 // (io.modelcontextprotocol/tasks, 2026-07-28 generation).
 //
 // The extension isn't in the core server SDK. The SDK gives us the pieces (a tool may return

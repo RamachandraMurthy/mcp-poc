@@ -1,17 +1,22 @@
-// The CHATBOT (our own host).
+// The CHATBOT — our own MCP host.
 //   Browser  ⇄  this Express server  ⇄  Claude API
 //                       ⇅
 //                 MCP servers (via McpHub)
 //
 // The key job here is the "tool loop": Claude asks for a tool, we run it on
 // the MCP server, hand the result back to Claude, repeat until Claude answers.
+// Everything a host has to decide for each feature lives in this file:
 //
-// MCP Apps (Step 2): if a tool declares a ui:// resource, we also send the full
-// tool result to the browser, which renders the server's UI in a sandboxed iframe.
-//
-// Tasks (Step 6): a tool call may come back as a TASK. Claude's turn doesn't wait for it: Claude
-// is told a task started, the browser gets live updates over /api/events, and when the task
-// ends, its outcome is handed to Claude as a <task_update> with the customer's next message.
+// MCP APPS — if a tool declares a ui:// resource, the browser also gets the full tool result
+//   and renders the server's UI in a sandboxed iframe (see public/app.js).
+// ELICITATION — a server's question is pushed to the browser; the user's answer goes back to the
+//   server. Claude never sees the form, only the tool's final result.
+// TASKS — a tool call may come back as a TASK. Claude's turn doesn't wait: Claude is told a task
+//   started, the browser gets live updates, and the outcome reaches Claude as a <task_update>
+//   with the customer's next message.
+// SKILLS — Claude's system prompt lists only each skill's name and description. Two host tools,
+//   load_skill and read_skill_file, fetch a skill's files from its server when Claude decides it
+//   needs them ("progressive disclosure").
 
 import express from "express";
 import path from "node:path";
@@ -21,16 +26,16 @@ import { build } from "esbuild";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { randomUUID } from "node:crypto";
 import type { Response } from "express";
-import { McpHub, isTaskDone, type ElicitationAsk, type HubTask, type WireRound } from "./mcp-hub.js";
+import { McpHub, isTaskDone, type ElicitationAsk, type HubTask, type SkillFileRead, type WireRound } from "./mcp-hub.js";
 import type { ElicitResult } from "@modelcontextprotocol/client";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const MODEL = "claude-opus-5-5";
 const MAX_TOOL_ROUNDS = 10; // safety valve so a confused loop can't run forever
-const CONFIG = process.argv[2] ?? "mcp-servers.json"; // e.g. `npm run chat:v1` passes mcp-servers.v1.json
+const CONFIG = process.argv[2] ?? "mcp-servers.json"; // another config file can be passed on the command line
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-const SYSTEM_PROMPT = `You are the friendly barista assistant for "MCP Beans" coffee shop.
+const BASE_PROMPT = `You are the friendly barista assistant for "MCP Beans" coffee shop.
 Help customers browse the menu and place orders using the tools you have.
 Always use the tools for menu items, prices and the order — never invent items or prices.
 Keep replies short and warm, and speak only to the customer: don't narrate your own reasoning
@@ -53,7 +58,7 @@ mention it briefly and warmly. You can't cancel a task yourself; point the custo
 // ── 1. Connect to MCP servers ──────────────────────────────────────
 const hub = new McpHub();
 
-// ── STEP 5: Elicitation — forms go to the browser, answers come back ──
+// ── Elicitation — forms go to the browser, answers come back ──────
 // A server's question is pushed to the browser over Server-Sent Events (/api/events).
 // The user's answer arrives at POST /api/elicitation/:id and resolves the waiting promise;
 // the MCP SDK then retries the tool call with it. Claude never sees the form or the answer —
@@ -86,7 +91,7 @@ hub.onElicit = (ask) =>
     broadcast({ type: "elicitation", id, ...ask, expiresInMs: ELICITATION_TIMEOUT_MS });
   });
 
-// ── STEP 6: Tasks — live updates to the browser, outcomes to Claude ──
+// ── Tasks — live updates to the browser, outcomes to Claude ───────
 // Every change to a task the hub follows goes to the browser. When one ends, we queue its outcome
 // for Claude: the HOST decides how a background result reaches the model (here: with the next message).
 const taskUpdatesForClaude = new Map<string, HubTask>(); // ended, not yet told to Claude
@@ -123,6 +128,60 @@ const claudeTools: Anthropic.Beta.BetaTool[] = hub
     input_schema: tool.inputSchema as Anthropic.Beta.BetaTool.InputSchema,
   }));
 
+// ── Skills — the catalog goes in the prompt, the files stay on the server ──
+// How a host exposes skills to its model is the host's choice. Here: names + descriptions in the
+// system prompt, and two host tools (not MCP tools) that read a skill's files when Claude wants them.
+const skills = hub.listSkills();
+const SKILL_TOOLS = new Set(["load_skill", "read_skill_file"]);
+if (skills.length) {
+  const names = skills.map((s) => s.name);
+  claudeTools.push(
+    {
+      name: "load_skill",
+      description:
+        "Load a skill: a playbook the coffee shop publishes for a specific kind of request. Returns its SKILL.md. " +
+        "Call this before handling a request that matches a skill's description in <available_skills>, then follow it.",
+      input_schema: { type: "object", properties: { name: { type: "string", enum: names } }, required: ["name"] },
+    },
+    {
+      name: "read_skill_file",
+      description: "Read a supporting file of a skill you loaded, when its SKILL.md tells you to (for example references/allergens.md).",
+      input_schema: {
+        type: "object",
+        properties: { name: { type: "string", enum: names }, path: { type: "string", description: "Path inside the skill, e.g. references/allergens.md" } },
+        required: ["name", "path"],
+      },
+    },
+  );
+}
+const skillCatalog = skills.map((s) => `- ${s.name}: ${s.description}`).join("\n");
+const SYSTEM_PROMPT = skills.length
+  ? `${BASE_PROMPT}
+
+The shop's MCP server publishes skills: playbooks for particular kinds of request. Only their names
+and descriptions are listed here. When a request matches a skill, call load_skill first and follow
+what it says; read its extra files with read_skill_file when it tells you to. Don't mention skills,
+playbooks or tools to the customer.
+<available_skills>
+${skillCatalog}
+</available_skills>`
+  : BASE_PROMPT;
+
+/** Run one of our two skill tools: a resources/read on the server that owns the skill */
+async function runSkillTool(name: string, input: Record<string, unknown>): Promise<{ text: string; isError: boolean; skill?: SkillFileRead }> {
+  try {
+    const file = await hub.readSkill(String(input.name ?? ""), name === "load_skill" ? "SKILL.md" : String(input.path ?? ""));
+    const others = file.files.filter((f) => f !== "SKILL.md");
+    const text =
+      name === "load_skill"
+        ? `Skill "${file.skill}" (from ${file.server}).${others.length ? ` Its other files, for read_skill_file: ${others.join(", ")}.` : ""}\n\n${file.body}`
+        : file.text;
+    return { text, isError: false, skill: file };
+  } catch (err) {
+    return { text: (err as Error).message, isError: true };
+  }
+}
+
 // ── MCP Apps host bridge for the browser (bundled once at startup) ─
 const hostBridgeJs = (
   await build({
@@ -136,7 +195,7 @@ const hostBridgeJs = (
   })
 ).outputFiles[0].text;
 
-// ── 3. Conversation state (one user, in memory — fine for a POC) ───
+// ── 3. Conversation state (one user, in memory — fine for a demo) ───
 // We keep Claude's full responses here (including thinking blocks) and
 // send them back unchanged each turn, as the API expects.
 let history: Anthropic.Beta.BetaMessageParam[] = [];
@@ -156,8 +215,9 @@ type TraceEvent =
       ms: number;
       ui?: { resourceUri: string }; // MCP Apps: render this UI with the result
       mcpResult?: CallToolResult; // MCP Apps: the full result the UI receives (incl. structuredContent)
-      rounds?: WireRound[]; // STEP 5: multi round-trip — each request/response, and what the user answered
-      task?: HubTask; // STEP 6: the call became a background task
+      rounds?: WireRound[]; // Elicitation: multi round-trip — each request/response, and what the user answered
+      task?: HubTask; // Tasks: the call became a background task
+      skill?: SkillFileRead; // Skills: a host skill tool read this file from the server
     }
   | { type: "assistant_text"; text: string };
 
@@ -176,7 +236,7 @@ interface AppContext {
   text: string;
 }
 
-/** STEP 6: a task outcome that rode along with this turn's user message */
+/** Tasks: a task outcome that rode along with this turn's user message */
 interface TaskUpdateSent {
   taskId: string;
   tool: string;
@@ -186,7 +246,7 @@ interface TaskUpdateSent {
 
 async function runTurn(userText: string, appContext: AppContext[] = []): Promise<{ events: TraceEvent[]; stats: TurnStats; taskUpdates: TaskUpdateSent[] }> {
   if (!anthropic) throw new Error("No API key. Add ANTHROPIC_API_KEY to .env and restart.");
-  // STEP 6: tasks that ended since the last message — Claude hears about them now
+  // Tasks: tasks that ended since the last message — Claude hears about them now
   const ended = [...taskUpdatesForClaude.values()];
   taskUpdatesForClaude.clear();
   const taskUpdates = ended.map((t) => ({ taskId: t.taskId, tool: t.tool, status: t.status, text: taskOutcomeText(t) }));
@@ -238,6 +298,24 @@ async function runTurn(userText: string, appContext: AppContext[] = []): Promise
       if (block.type !== "tool_use") continue;
       const started = Date.now();
       const input = (block.input ?? {}) as Record<string, unknown>;
+
+      // Skills: our own tools — they read a skill file from the server that publishes it
+      if (SKILL_TOOLS.has(block.name)) {
+        const out = await runSkillTool(block.name, input);
+        trace.push({
+          type: "tool_call",
+          server: out.skill?.server ?? "host",
+          name: block.name,
+          input,
+          result: out.text,
+          isError: out.isError,
+          ms: Date.now() - started,
+          ...(out.skill ? { skill: out.skill } : {}),
+        });
+        toolResults.push({ type: "tool_result", tool_use_id: block.id, content: out.text, is_error: out.isError });
+        continue;
+      }
+
       let outcome;
       try {
         outcome = await hub.callTool(block.name, input);
@@ -281,7 +359,7 @@ app.get("/api/status", (_req, res) => {
     model: MODEL,
     hasApiKey,
     config: CONFIG,
-    servers: hub.protocolInfo(), // Step 4: protocol era + opening messages per server
+    servers: hub.protocolInfo(), // Protocol: protocol era + opening messages per server
     tools: hub.listTools().map(({ server, tool }) => ({
       server,
       name: tool.name,
@@ -291,6 +369,13 @@ app.get("/api/status", (_req, res) => {
       ui: hub.uiResourceUriFor(tool.name) ?? null,
       appOnly: hub.isAppOnly(tool.name),
     })),
+    // Skills: the catalog, and what it costs in the prompt vs. loading everything up front
+    // (≈ 4 characters per token — a rough guide, not a tokenizer)
+    skills: {
+      list: skills,
+      promptTokens: Math.round(skillCatalog.length / 4),
+      allFilesTokens: Math.round(skills.reduce((n, s) => n + s.files.reduce((m, f) => m + f.size, 0), 0) / 4),
+    },
   });
 });
 
@@ -358,7 +443,7 @@ app.post("/api/app-tool-call", async (req, res) => {
   }
 });
 
-// STEP 5: the browser listens here for forms the servers want the user to fill in
+// Elicitation: the browser listens here for forms the servers want the user to fill in
 app.get("/api/events", (req, res) => {
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
   res.write(": connected\n\n");
@@ -373,7 +458,7 @@ app.get("/api/events", (req, res) => {
   });
 });
 
-// STEP 5: the user's answer to a form — accept (with content), decline, or cancel
+// Elicitation: the user's answer to a form — accept (with content), decline, or cancel
 app.post("/api/elicitation/:id", (req, res) => {
   const action = String(req.body?.action ?? "");
   if (!["accept", "decline", "cancel"].includes(action)) return res.status(400).json({ error: "action must be accept, decline or cancel" });
@@ -383,7 +468,7 @@ app.post("/api/elicitation/:id", (req, res) => {
   res.status(ok ? 200 : 404).json(ok ? { ok: true } : { error: "This question is no longer waiting for an answer." });
 });
 
-// STEP 6: the customer pressed Cancel on a task card → tasks/cancel. The outcome arrives via onTask.
+// Tasks: the customer pressed Cancel on a task card → tasks/cancel. The outcome arrives via onTask.
 app.post("/api/tasks/:id/cancel", async (req, res) => {
   try {
     const ok = await hub.cancelTask(String(req.params.id));
@@ -395,7 +480,7 @@ app.post("/api/tasks/:id/cancel", async (req, res) => {
 
 app.post("/api/reset", async (_req, res) => {
   for (const id of [...pendingAsks.keys()]) settleAsk(id, { action: "cancel" }, "reset");
-  await hub.resetTasks(); // STEP 6: a new chat stops the old chat's tasks
+  await hub.resetTasks(); // Tasks: a new chat stops the old chat's tasks
   taskUpdatesForClaude.clear();
   history = [];
   await hub.callTool("clear_order", {}).catch(() => {});

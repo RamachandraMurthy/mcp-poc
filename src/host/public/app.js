@@ -39,6 +39,7 @@ const ICONS = {
   retry: '<path d="M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.2L3 16M3 21v-5h5"/>',
   clock: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  book: '<path d="M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2V5z"/><path d="M4 19a2 2 0 0 1 2-2h12M9 7h6M9 10.5h4"/>',
 };
 const icon = (name, cls = "") => {
   const span = document.createElement("span");
@@ -59,9 +60,10 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-function renderMarkdown(text) {
+function renderMarkdown(text, { breaks = true } = {}) {
   const el = h("div", { class: "md" });
-  el.innerHTML = DOMPurify.sanitize(marked.parse(text));
+  // breaks: Claude's single newlines are meant as line breaks; a SKILL.md's are just wrapped source lines
+  el.innerHTML = DOMPurify.sanitize(marked.parse(text, { breaks }));
   // Wrap tables so wide ones scroll instead of breaking the layout
   for (const table of el.querySelectorAll("table")) {
     const wrap = h("div", { class: "table-wrap" });
@@ -179,18 +181,20 @@ const FEATURES = [
   {
     id: "skills",
     label: "Skills",
-    status: "planned",
+    status: "live",
     title: "Skills over MCP",
     tagline:
-      "A server ships playbooks (SKILL.md) next to its tools. The host shows Claude only their names and descriptions, and loads a full skill only when it's needed.",
+      "The server ships playbooks (SKILL.md) next to its tools. Claude sees only their names and descriptions, and the host loads a full skill — verified — only when Claude needs it.",
     flow: [
-      ["skills/list", "A catalog: name + description"],
-      ["Claude picks a skill", "The host loads SKILL.md on demand"],
-      ["It follows the playbook", "Uses the server's tools the right way"],
+      ["skills/list at startup", "Only names + descriptions reach Claude"],
+      ["Claude picks a skill", "resources/read skill://…/SKILL.md"],
+      ["It follows the playbook", "…and reads reference files if told to"],
     ],
     suggestions: [
-      { icon: "🌰", title: "Allergy-safe recommendation", sub: "Barista playbook: allergens & swaps" },
-      { icon: "🍰", title: "What pairs with a mocha?", sub: "A pairing-guide skill" },
+      { icon: "🌰", title: "Allergic to nuts and dairy", sub: "Loads the allergen guide and its table", prompt: "I'm allergic to nuts and dairy. What can I have?" },
+      { icon: "🍰", title: "What goes with a mocha?", sub: "The pairing guide: one suggestion, with a reason", prompt: "What would go well with a mocha?" },
+      { icon: "👥", title: "Coffee for a 25-person meeting", sub: "The catering planner sizes and splits it", prompt: "We have a 25-person team meeting tomorrow morning. Can you sort out coffee for us?" },
+      { icon: "☕", title: "Just a small latte", sub: "No skill fits, so none is loaded", prompt: "Add a small latte with whole milk to my order" },
     ],
   },
 ];
@@ -298,14 +302,14 @@ async function loadStatus() {
       $(".status-text", status).textContent = `${servers.join(", ")} · ${plural(s.tools.length, "tool")}`;
     }
     status.title = "Connected MCP servers";
-    renderServers(servers, s.tools, s.servers ?? []);
+    renderServers(servers, s.tools, s.servers ?? [], s.skills);
   } catch {
     status.className = "status err";
     $(".status-text", status).textContent = "Chatbot server unreachable";
   }
 }
 
-/** Step 4: how the host and this server agreed to talk (era, opening messages, a sample request) */
+/** Protocol: how the host and this server agreed to talk (era, opening messages, a sample request) */
 function protocolBlock(p) {
   if (!p) return null;
   const modern = p.era === "modern";
@@ -324,18 +328,40 @@ function protocolBlock(p) {
   );
 }
 
-function renderServers(servers, tools, protocols) {
+/** Skills: the catalog the host got from skills/list, and what it costs in the prompt */
+function skillsBlock(list, stats) {
+  if (!list.length) return null;
+  return h("div", { class: "skills-block" },
+    h("div", { class: "skills-head" }, icon("book"), h("b", { text: "Skills" }), h("span", { text: `from skills/list · ${list.length}` })),
+    list.map((s) =>
+      h("div", { class: "tool-def" },
+        h("div", { class: "tool-def-head" }, h("code", { class: "name", text: s.name })),
+        h("p", { text: s.description }),
+        h("div", { class: "params" },
+          s.files.map((f) => h("span", { class: "param", title: `${f.uri}\n${f.digest}` }, f.path, h("span", { class: "t", text: ` ${fmtBytes(f.size)}` }))),
+        ),
+      ),
+    ),
+    stats && h("div", { class: "skills-cost" },
+      h("span", { class: "stat zero" }, h("b", { text: `≈${fmtNum(stats.promptTokens)}` }), " tokens in Claude's prompt"),
+      h("span", { class: "stat" }, h("b", { text: `≈${fmtNum(stats.allFilesTokens)}` }), " tokens if every file were loaded"),
+    ),
+  );
+}
+
+function renderServers(servers, tools, protocols, skills = { list: [] }) {
   const root = $("#servers");
   root.replaceChildren();
   for (const name of servers) {
     const own = tools.filter((t) => t.server === name);
     const proto = protocols.find((p) => p.server === name);
+    const ownSkills = skills.list.filter((s) => s.server === name);
     root.append(
       h("div", { class: "server-card" },
         h("div", { class: "server-head" },
           h("div", { class: "server-name" }, h("span", { class: "dot" }), name,
             proto?.serverInfo && h("span", { class: "server-ver", text: `${proto.serverInfo.name} ${proto.serverInfo.version}` })),
-          h("div", { class: "server-meta", text: `stdio · ${plural(own.length, "tool")}${own.some((t) => t.ui) ? " · MCP Apps" : ""}${proto?.tasks ? " · Tasks" : ""}` }),
+          h("div", { class: "server-meta", text: `stdio · ${plural(own.length, "tool")}${own.some((t) => t.ui) ? " · MCP Apps" : ""}${proto?.tasks ? " · Tasks" : ""}${ownSkills.length ? ` · ${plural(ownSkills.length, "skill")}` : ""}` }),
           protocolBlock(proto),
         ),
         own.map((t) => {
@@ -362,10 +388,11 @@ function renderServers(servers, tools, protocols) {
               : h("div", { class: "no-params", text: "No parameters" }),
           );
         }),
+        skillsBlock(ownSkills, skills),
       ),
       h("p", {
         class: "explain",
-        text: "The host fetched these with tools/list when it started, then handed them to Claude as tool definitions. Highlighted parameters are required. Tools marked UI declare an MCP App (_meta.ui.resourceUri) that the host renders with their result. On the 2026-07-28 protocol there is no session: every request carries its own version and capabilities in _meta.",
+        text: "The host fetched the tools with tools/list when it started, then handed them to Claude as tool definitions. Highlighted parameters are required. Tools marked UI declare an MCP App (_meta.ui.resourceUri) that the host renders with their result. Skills came from skills/list: Claude sees only their names and descriptions, and reads a file through the host tools load_skill and read_skill_file when it needs one. On the 2026-07-28 protocol there is no session: every request carries its own version and capabilities in _meta.",
       }),
     );
   }
@@ -409,6 +436,7 @@ function activityGroup(calls) {
           h("code", { text: c.name }),
           c.rounds && h("span", { class: "ui-badge ask", title: "This call paused to ask you a question (input_required)" }, icon("ask"), "asked you"),
           c.task && h("span", { class: "ui-badge task", title: "This call returned a task that keeps running in the background" }, icon("clock"), "task"),
+          c.skill && h("span", { class: "ui-badge skill", title: "A host tool: read a skill file from the server" }, icon("book"), "skill"),
           h("span", { class: "args", text: summarizeArgs(c.input) }),
           h("span", { class: "ms", text: fmtMs(c.ms) }),
         ),
@@ -424,7 +452,9 @@ function renderEvents(body, events) {
   const flush = () => {
     if (pending.length) body.append(activityGroup(pending));
     for (const call of pending) if (call.ui && call.mcpResult) body.append(mountApp(call));
-    for (const call of pending) if (call.task) body.append(taskCard(call.task)); // Step 6
+    for (const call of pending) if (call.task) body.append(taskCard(call.task)); // Tasks
+    const loaded = pending.filter((c) => c.skill);
+    if (loaded.length) body.append(h("div", { class: "skill-cards" }, loaded.map(skillCard))); // Skills
     pending = [];
   };
   for (const ev of events) {
@@ -442,7 +472,7 @@ function errorCard(message, onRetry) {
   );
 }
 
-// ── Elicitation (Step 5): a server asks the user a question ─────
+// ── Elicitation (Elicitation): a server asks the user a question ─────
 //
 // The MCP server returned `input_required` with a form schema. Our backend pushes it here
 // over Server-Sent Events; we render a form; the answer goes back to the backend, which
@@ -615,7 +645,7 @@ function showElicitation(ev) {
   if (askCards.has(ev.id)) return; // already showing (e.g. the event stream reconnected)
   const card = elicitationCard(ev);
   if (ev.taskId) {
-    // Step 6: a running task is asking — show the question inside its card (or as soon as the card exists)
+    // Tasks: a running task is asking — show the question inside its card (or as soon as the card exists)
     const slot = taskSlots.get(ev.taskId);
     if (slot) slot.append(card);
     else pendingTaskAsks.set(ev.taskId, [...(pendingTaskAsks.get(ev.taskId) ?? []), card]);
@@ -637,7 +667,7 @@ function listenForServerEvents() {
     try { ev = JSON.parse(e.data); } catch { return; }
     if (ev.type === "elicitation") showElicitation(ev);
     if (ev.type === "elicitation_closed" && ev.reason !== "answered") askCards.get(ev.id)?.settle(ev.reason === "timeout" ? "timeout" : "reset");
-    if (ev.type === "task") onTaskEvent(ev.task); // Step 6
+    if (ev.type === "task") onTaskEvent(ev.task); // Tasks
     if (ev.type === "task_queued_for_claude") {
       tasksQueuedForClaude = new Set(ev.taskIds);
       for (const id of ev.taskIds) tasksEverQueued.add(id);
@@ -647,7 +677,7 @@ function listenForServerEvents() {
   };
 }
 
-// ── Tasks (Step 6): work that keeps going after the tool call returns ──
+// ── Tasks (Tasks): work that keeps going after the tool call returns ──
 //
 // The tool call came back as a TASK. Claude has already moved on; our backend follows the task
 // (ext-tasks polls tasks/get) and pushes every change here over the same event stream. A card
@@ -786,6 +816,39 @@ function taskCard(initial) {
   return card;
 }
 
+// ── Skills: what Claude chose to read ───────────────────────────
+//
+// Claude saw only the skills' names and descriptions. When it calls load_skill / read_skill_file,
+// our backend reads that one file from the MCP server (resources/read skill://…) and checks it
+// against the catalog's size and sha256 digest. The card shows which file, and lets you read it.
+
+const fmtBytes = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
+
+function skillCard(call) {
+  const s = call.skill;
+  const isManifest = s.path === "SKILL.md";
+  return h("details", { class: "skill-card" },
+    h("summary", {},
+      icon("book", "sk-ic"),
+      h("span", { class: "sk-what" },
+        isManifest
+          ? [h("span", { class: "sk-verb", text: "Loaded skill " }), h("b", { text: s.skill })]
+          : [h("span", { class: "sk-verb", text: "Read " }), h("b", { text: s.path }), h("span", { class: "sk-verb", text: ` from ${s.skill}` })],
+      ),
+      h("span", { class: `sk-check${s.verified ? "" : " no"}`, title: s.verified ? `Size and sha256 digest match the skills/list entry (${s.digest})` : "Not verified (dynamic skill)" },
+        icon(s.verified ? "check" : "alert"), s.verified ? "verified" : "unverified"),
+      h("span", { class: "sk-size", text: fmtBytes(s.size) }),
+      icon("chevron", "chev"),
+    ),
+    h("div", { class: "sk-meta" },
+      h("code", { text: s.uri }),
+      h("span", { text: ` · from ${s.server} · ` }),
+      h("code", { title: s.digest, text: `${s.digest.slice(0, 15)}…` }),
+    ),
+    h("div", { class: "sk-body" }, renderMarkdown(s.body, { breaks: false })),
+  );
+}
+
 /** Inspector: a task's wire log — live, because the task outlives the turn that started it */
 function taskWireView(initial) {
   const list = h("ol", { class: "task-wire" });
@@ -874,7 +937,7 @@ const textOf = (blocks = []) => blocks.filter((b) => b.type === "text").map((b) 
 function renderContextPill() {
   const pill = $("#context-pill");
   const sources = [...new Set([...pendingContext.values()].map((c) => c.appName))];
-  // Step 6: tasks that ended since the last message also ride along with the next one
+  // Tasks: tasks that ended since the last message also ride along with the next one
   const ended = [...tasksQueuedForClaude].map((id) => taskState.get(id)).filter(Boolean);
   const endedNames = [...new Set(ended.map((t) => toolsByName.get(t.tool)?.title ?? t.tool))];
   pill.hidden = sources.length === 0 && ended.length === 0;
@@ -1070,16 +1133,16 @@ function mountApp(call) {
         {
           openLinks: {},
           logging: {},
-          serverTools: {}, // Step 3: the app may call tools on its own server
-          updateModelContext: { text: {}, structuredContent: {} }, // Step 3: the app may share context
-          message: { text: {} }, // Step 3: the app may post a chat message
+          serverTools: {}, // MCP Apps: the app may call tools on its own server
+          updateModelContext: { text: {}, structuredContent: {} }, // MCP Apps: the app may share context
+          message: { text: {} }, // MCP Apps: the app may post a chat message
         },
         { hostContext: hostContext(call) },
       );
       const appId = `app-${++appSeq}`;
       const appName = toolsByName.get(call.name)?.title ?? call.name;
 
-      // Step 3a — the app calls a server tool. We forward it to our backend, which checks
+      // The app calls a server tool. We forward it to our backend, which checks
       // the tool belongs to THIS app's server. No Claude call happens here.
       bridge.oncalltool = async ({ name, arguments: args }) => {
         const r = await fetch("/api/app-tool-call", {
@@ -1092,7 +1155,7 @@ function mountApp(call) {
         return result;
       };
 
-      // Step 3b — the app shares context. Hold it; it rides along with the next user message.
+      // The app shares context. Hold it; it rides along with the next user message.
       // Only the latest update per app is kept (that's the spec's semantics).
       bridge.onupdatemodelcontext = async ({ content, structuredContent }) => {
         const text = textOf(content) || (structuredContent ? JSON.stringify(structuredContent) : "");
@@ -1102,7 +1165,7 @@ function mountApp(call) {
         return {};
       };
 
-      // Step 3c — the app posts a message into the chat as the user.
+      // The app posts a message into the chat as the user.
       bridge.onmessage = async ({ content }) => {
         const text = textOf(content);
         if (!text || busy) return { isError: true };
@@ -1189,7 +1252,7 @@ function logTurn(text, events, stats, contextSent = [], taskUpdates = []) {
         ),
       h("div", { class: "stats" },
         h("span", { class: "stat", title: "Round trips from the host to the Claude API" }, h("b", { text: String(stats.claudeCalls) }), ` Claude ${stats.claudeCalls === 1 ? "call" : "calls"}`),
-        h("span", { class: "stat", title: "MCP tools/call requests" }, h("b", { text: String(calls.length) }), ` MCP ${calls.length === 1 ? "call" : "calls"}`),
+        h("span", { class: "stat", title: "Requests to MCP servers: tools/call, plus resources/read for skill files" }, h("b", { text: String(calls.length) }), ` MCP ${calls.length === 1 ? "call" : "calls"}`),
         h("span", { class: "stat", title: "Input / output tokens across all Claude calls" }, h("b", { text: fmtNum(stats.inputTokens) }), " in · ", h("b", { text: fmtNum(stats.outputTokens) }), " out"),
         h("span", { class: "stat", title: "Total time for this turn" }, h("b", { text: fmtMs(stats.ms) })),
       ),
@@ -1204,15 +1267,24 @@ function logTurn(text, events, stats, contextSent = [], taskUpdates = []) {
                 c.ui && h("span", { class: "ui-badge", title: c.ui.resourceUri }, icon("app"), "UI"),
                 c.rounds && h("span", { class: "ui-badge ask", title: "Paused to ask you (input_required)" }, icon("ask"), `${c.rounds.length} rounds`),
                 c.task && h("span", { class: "ui-badge task", title: "Returned a task (resultType: task)" }, icon("clock"), "task"),
+                c.skill && h("span", { class: "ui-badge skill", title: "Host tool: read a skill file from the server" }, icon("book"), "skill"),
                 h("span", { class: "srv", text: c.server }),
                 h("span", { class: "ms", text: fmtMs(c.ms) }),
                 icon("chevron", "chev"),
               ),
-              h("div", { class: "io-label" }, "Arguments", h("span", { class: "dir", text: "host → server" })),
+              h("div", { class: "io-label" }, "Arguments", h("span", { class: "dir", text: c.skill ? "Claude → host (a host tool)" : "host → server" })),
               h("pre", { class: "io", html: highlightJson(c.input) }),
               roundsView(c.rounds),
               c.task && taskWireView(c.task),
-              c.task
+              c.skill && [
+                h("div", { class: "io-label" }, "MCP request", h("span", { class: "dir", text: "host → server" })),
+                h("pre", { class: "io", html: highlightJson({ method: "resources/read", params: { uri: c.skill.uri } }) }),
+                h("div", { class: "io-label" }, "Checked against skills/list", h("span", { class: "dir", text: c.skill.verified ? "✓ verified" : "not verified" })),
+                h("pre", { class: "io", html: highlightJson({ size: c.skill.size, digest: c.skill.digest }) }),
+              ],
+              c.skill
+                ? h("div", { class: "io-label" }, "Text for Claude", h("span", { class: "dir", text: "host → Claude (frontmatter removed)" }))
+                : c.task
                 ? h("div", { class: "io-label" }, "Text for Claude", h("span", { class: "dir", text: "written by the host — a task has no text" }))
                 : h("div", { class: "io-label" }, c.isError ? "Error" : c.ui ? "Text for Claude" : "Result", h("span", { class: "dir", text: c.ui ? "host → Claude" : "server → host" })),
               h("pre", { class: "io", text: c.result }),
@@ -1249,7 +1321,7 @@ async function send(text, { via } = {}) {
   body.append(dots);
   turn.append(row);
   thread.append(turn);
-  activeTurn = { body, dots }; // Step 5: a server's question shows up inside this reply
+  activeTurn = { body, dots }; // Elicitation: a server's question shows up inside this reply
   scrollToBottom();
 
   try {
@@ -1350,6 +1422,6 @@ for (const tab of document.querySelectorAll(".tab")) {
 fetch("/api/reset", { method: "POST" }).catch(() => {});
 renderNav();
 renderWelcome();
-listenForServerEvents(); // Step 5: servers' questions (elicitation) arrive here
+listenForServerEvents(); // Elicitation: servers' questions (elicitation) arrive here
 loadStatus();
 input.focus();

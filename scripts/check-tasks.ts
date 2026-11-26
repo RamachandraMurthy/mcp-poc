@@ -1,4 +1,4 @@
-// Step 6: exercise Tasks without a browser — a scripted "user" answers forms and cancels a task.
+// Tasks: exercise Tasks without a browser — a scripted "user" answers forms and cancels a task.
 //   1. checkout → the form (MRTR, answered within the call) → a TASK that brews the order,
 //      pauses in input_required (out of oat milk), gets an answer via tasks/update, and completes
 //   2. place_catering_order → a long task we cancel midway (tasks/cancel)
@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { McpHub, isTaskDone, type HubTask } from "../src/chatbot/mcp-hub.js";
+import { McpHub, isTaskDone, type HubTask } from "../src/host/mcp-hub.js";
 
 const hub = new McpHub();
 const answers: Record<string, Record<string, unknown>> = {
@@ -72,7 +72,7 @@ try {
 
   console.log("\n▶ 3. the spec's errors (a plain client that did NOT declare the extension)");
   const plain = new Client({ name: "plain-client", version: "0" }, { versionNegotiation: { mode: "auto" } });
-  await plain.connect(new StdioClientTransport({ command: "npx", args: ["tsx", "src/server-v2.ts"] }));
+  await plain.connect(new StdioClientTransport({ command: "npx", args: ["tsx", "src/server/index.ts"] }));
   const code = async (p: Promise<unknown>) => p.then(() => "ok", (e: { code?: number }) => e.code);
   expect((await code(plain.request({ method: "tasks/get", params: { taskId: t1.taskId } }, z.any()))) === -32021, "tasks/get without the extension → -32021");
   const r3 = (await plain.callTool({ name: "place_catering_order", arguments: { item_id: "latte", quantity: 20 } })) as { isError?: boolean };

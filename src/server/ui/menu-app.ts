@@ -1,11 +1,11 @@
 // The MCP App ("View") — runs INSIDE the host's sandboxed iframe.
 //
-// Step 2 (host → app):
+// MCP Apps, host → app:
 //   app.connect()            handshake with the host over postMessage (ui/initialize)
 //   ontoolinput / ontoolresult  receive the get_menu call's arguments and result → render
 //   onhostcontextchanged     theme / style updates from the host
 //
-// Step 3 (app → host → server / model):
+// MCP Apps, app → host → server / model:
 //   app.callServerTool()     run add_to_order / get_order on OUR server — no model round trip
 //   app.updateModelContext() quietly tell the model what changed (sent with the next user message)
 //   app.sendMessage()        post a message into the chat as the user (starts a model turn)
@@ -262,7 +262,7 @@ function renderCart() {
   $("cart-total").textContent = money(order.total);
 }
 
-// ── Step 3: talking back to the host ────────────────────────────
+// ── MCP Apps: talking back to the host ────────────────────────────
 
 /** callServerTool → host → OUR MCP server. No model involved. */
 async function addSelected() {

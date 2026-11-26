@@ -1,5 +1,5 @@
-// Step 5: exercise elicitation without a browser — a scripted "user" answers each form.
-import { McpHub } from "../src/chatbot/mcp-hub.js";
+// Elicitation: exercise elicitation without a browser — a scripted "user" answers each form.
+import { McpHub } from "../src/host/mcp-hub.js";
 
 const hub = new McpHub();
 const answers: Record<string, Record<string, unknown>> = {

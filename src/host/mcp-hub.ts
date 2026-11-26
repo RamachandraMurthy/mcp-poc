@@ -2,7 +2,7 @@
 // Reads mcp-servers.json, launches each server, collects all their tools,
 // and routes a tool call to whichever server owns that tool.
 //
-// STEP 4 — now on the v2 client SDK (@modelcontextprotocol/client):
+// Protocol (2026-07-28), with the client SDK (@modelcontextprotocol/client):
 //   • versionNegotiation "auto": connect() first probes with `server/discover`.
 //     A 2026-07-28 server answers → modern era (stateless, no initialize, every request
 //     carries version + capabilities in _meta). A 2025 server doesn't → the client falls
@@ -11,14 +11,14 @@
 //     show you the difference on the wire.
 
 //
-// STEP 5 — Elicitation (the host side):
+// Elicitation (the host side):
 //   • we declare `elicitation: { form: {} }` so servers know they may ask the user questions
 //   • when a tools/call comes back `input_required`, the SDK calls our `elicitation/create`
 //     handler, which hands the form to the browser (onElicit) and waits for the user
 //   • the SDK then RETRIES the call with `inputResponses` + the echoed `requestState`
 //   • we record every round (request → response) per tool call, so the inspector can show it
 //
-// STEP 6 — Tasks (the host side), with @modelcontextprotocol/ext-tasks:
+// Tasks (the host side), with @modelcontextprotocol/ext-tasks:
 //   • if a server advertises io.modelcontextprotocol/tasks, its tool calls go through a task
 //     SESSION from ext-tasks. The session adds the extension to each request's capabilities and
 //     accepts either answer: a normal result, or `resultType: "task"`.
@@ -27,6 +27,11 @@
 //     the stdio transport, and we pick the responses off before the SDK sees them
 //   • a task call returns at once. A background driver polls tasks/get, routes questions
 //     (input_required) to onElicit and answers with tasks/update, and reports every change via onTask.
+//
+// Skills (the host side), with SkillsClient from @modelcontextprotocol/client/ext/skills:
+//   • at connect, skills/list gives each skill's name, description and file list (sizes + sha256 digests)
+//   • readSkill() fetches one file (resources/read skill://…) only when Claude asks for it, and the
+//     SkillsClient checks it against the listing: listed, right size, right digest, same frontmatter
 
 import { readFile } from "node:fs/promises";
 import { Client, type CallToolResult, type ElicitRequest, type ElicitResult, type Tool } from "@modelcontextprotocol/client";
@@ -43,6 +48,7 @@ import {
   type TaskView,
   type ToolExecution,
 } from "@modelcontextprotocol/ext-tasks/client";
+import { SkillsClient, SkillVerificationError, type Skill } from "@modelcontextprotocol/client/ext/skills";
 import { getToolUiResourceUri, isToolVisibilityAppOnly, isToolVisibilityModelOnly } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 
@@ -50,23 +56,23 @@ import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps
 // on the modern era the SDK attaches it to EVERY request.
 const CLIENT_CAPABILITIES = {
   extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } }, // MCP Apps
-  elicitation: { form: {} }, // STEP 5: we can show the user a form (no URL mode)
+  elicitation: { form: {} }, // Elicitation: we can show the user a form (no URL mode)
 };
 const CLIENT_INFO = { name: "coffee-chatbot", version: "2.1.0" };
 const TASKS_EXTENSION = "io.modelcontextprotocol/tasks";
 const RAW_TIMEOUT_MS = 60_000;
 
-/** STEP 5: one form a server wants the user to fill in */
+/** Elicitation: one form a server wants the user to fill in */
 export interface ElicitationAsk {
   server: string;
   tool: string;
   key: string | null; // the inputRequests key, when we can tell
   message: string;
   requestedSchema: unknown;
-  taskId?: string; // STEP 6: asked by a running task (input_required → tasks/update), not by a tool call
+  taskId?: string; // Tasks: asked by a running task (input_required → tasks/update), not by a tool call
 }
 
-/** STEP 6: one line of a task's wire log, for the inspector. Repeated polls collapse into one line. */
+/** Tasks: one line of a task's wire log, for the inspector. Repeated polls collapse into one line. */
 export interface TaskWireEntry {
   dir: "host → server" | "server → host" | "you → host";
   method: string; // tools/call, tasks/get, tasks/update, tasks/cancel, or the answer's action
@@ -75,7 +81,7 @@ export interface TaskWireEntry {
   count: number; // how many identical polls this line stands for
 }
 
-/** STEP 6: everything the host knows about one task — sent to the browser on every change */
+/** Tasks: everything the host knows about one task — sent to the browser on every change */
 export interface HubTask {
   taskId: string;
   server: string;
@@ -95,10 +101,33 @@ export interface HubTask {
   error?: string; // failed
 }
 
+/** Skills: one skill as the host lists it (from skills/list) */
+export interface HubSkill {
+  server: string;
+  name: string;
+  description: string;
+  uri: string; // its SKILL.md
+  files: { path: string; uri: string; size: number; digest: string }[]; // path is relative to the skill's folder
+}
+
+/** Skills: one file read on demand, after verification */
+export interface SkillFileRead {
+  server: string;
+  skill: string;
+  path: string;
+  uri: string;
+  size: number;
+  digest: string;
+  verified: boolean;
+  text: string; // the whole file as sent
+  body: string; // for SKILL.md: the markdown after the frontmatter; otherwise the same as text
+  files: string[]; // every file of this skill (so the model knows what else it can read)
+}
+
 const TERMINAL: TaskState[] = ["completed", "failed", "cancelled"];
 export const isTaskDone = (t: HubTask) => t.endedAt != null;
 
-/** STEP 5: one round of a multi round-trip tools/call, as seen on the wire */
+/** Elicitation: one round of a multi round-trip tools/call, as seen on the wire */
 export interface WireRound {
   sent: { id: unknown; arguments: unknown; inputResponses?: unknown; requestState?: string };
   received?: { resultType: string; inputRequests?: unknown; requestState?: string; isError?: boolean };
@@ -134,8 +163,8 @@ export interface ToolCallOutcome {
   text: string; // text content joined together (what Claude will see)
   isError: boolean;
   raw: CallToolResult | null; // full MCP result (incl. structuredContent) — what an MCP App receives
-  rounds?: WireRound[]; // STEP 5: present when the call took more than one round (input_required)
-  task?: HubTask; // STEP 6: the call became a task — `text` is then written by the host, not the server
+  rounds?: WireRound[]; // Elicitation: present when the call took more than one round (input_required)
+  task?: HubTask; // Tasks: the call became a task — `text` is then written by the host, not the server
 }
 
 const textOfResult = (result: CallToolResult) =>
@@ -150,7 +179,7 @@ function liftResult(result: unknown): CallToolResult {
   return rest as CallToolResult;
 }
 
-/** STEP 4: what we learned about each server's protocol when we connected */
+/** Protocol: what we learned about each server's protocol when we connected */
 export interface ServerProtocolInfo {
   server: string;
   era: "modern" | "legacy" | "unknown";
@@ -158,7 +187,8 @@ export interface ServerProtocolInfo {
   serverInfo: { name: string; version: string } | null;
   opening: string[]; // the first JSON-RPC methods we sent on the session's pipe
   sampleRequest: unknown; // our first tools/list request, exactly as sent
-  tasks?: boolean; // STEP 6: the server supports the tasks extension (its calls go through a task session)
+  tasks?: boolean; // Tasks: the server supports the tasks extension (its calls go through a task session)
+  skills?: number; // Skills: how many skills skills/list returned
 }
 
 const OPENING_LIMIT = 6;
@@ -167,25 +197,28 @@ export class McpHub {
   private clients = new Map<string, Client>();
   private tools = new Map<string, HubTool>(); // tool name -> owner
   private protocol = new Map<string, ServerProtocolInfo>();
-  // STEP 5: the tool call currently running on each server. The SDK runs MRTR retries from the
+  // Elicitation: the tool call currently running on each server. The SDK runs MRTR retries from the
   // transport's message callback (outside our async context), so we track this explicitly.
   // Our calls to one server run one at a time, which keeps this simple.
   private active = new Map<string, CallContext>();
   private inFlight = new Map<string, CallContext>(); // `${server}:${jsonrpc id}` → call, to match responses
-  // STEP 6: task sessions (one per tasks-capable server), raw requests in flight, and the tasks we follow
+  // Tasks: task sessions (one per tasks-capable server), raw requests in flight, and the tasks we follow
   private sessions = new Map<string, TaskEnabledSession<CallContext | undefined>>();
   private rawPending = new Map<string, { request: { method: string; params?: Record<string, unknown> }; resolve: (r: JsonRpcResponse) => void }>();
   private rawSeq = 0;
   private tasks = new Map<string, HubTask>();
   private executions = new Map<string, ToolExecution<unknown, CallContext | undefined>>();
+  // Skills: one SkillsClient per server, and every skill we know by name
+  private skillClients = new Map<string, SkillsClient>();
+  private skills = new Map<string, { entry: Skill; skill: HubSkill }>();
 
   /**
-   * STEP 5: how the host asks the user. The chatbot sets this to "send the form to the
+   * Elicitation: how the host asks the user. The chatbot sets this to "send the form to the
    * browser and wait for the answer". Without it, every question is cancelled.
    */
   onElicit: (ask: ElicitationAsk) => Promise<ElicitResult> = async () => ({ action: "cancel" });
 
-  /** STEP 6: called whenever a task we follow changes (status, statusMessage, wire log, outcome) */
+  /** Tasks: called whenever a task we follow changes (status, statusMessage, wire log, outcome) */
   onTask: (task: HubTask) => void = () => {};
 
   async connectAll(configPath: string): Promise<void> {
@@ -194,7 +227,7 @@ export class McpHub {
     for (const [name, cfg] of Object.entries(config)) {
       const client = new Client(CLIENT_INFO, { capabilities: CLIENT_CAPABILITIES, versionNegotiation: { mode: "auto" } });
 
-      // STEP 5: a server asked the user something. On 2026-07-28 the SDK calls this for each
+      // Elicitation: a server asked the user something. On 2026-07-28 the SDK calls this for each
       // elicitation inside an `input_required` result, then retries the original call itself.
       client.setRequestHandler("elicitation/create", async (request: ElicitRequest) => {
         const call = this.active.get(name);
@@ -230,11 +263,21 @@ export class McpHub {
       info.serverInfo = sv ? { name: sv.name, version: sv.version } : null;
       this.protocol.set(name, info);
 
-      // STEP 6: the server advertised the tasks extension in server/discover → use a task session
+      // Tasks: the server advertised the tasks extension in server/discover → use a task session
       const ext = (client.getServerCapabilities() as { extensions?: Record<string, unknown> } | undefined)?.extensions;
       if (info.era === "modern" && ext?.[TASKS_EXTENSION] != null) {
         this.sessions.set(name, this.openTaskSession(name, client, transport, info.protocolVersion!));
         info.tasks = true;
+      }
+
+      // Skills: if the server publishes skills, fetch the catalog now. Only this small listing is
+      // kept; skill files are read later, one at a time, when the model asks for them.
+      const skillsClient = new SkillsClient(client);
+      if (skillsClient.supported) {
+        const { skills } = await skillsClient.list();
+        this.skillClients.set(name, skillsClient);
+        for (const entry of skills) this.addSkill(name, entry);
+        info.skills = skills.length;
       }
 
       for (const tool of tools) {
@@ -251,7 +294,7 @@ export class McpHub {
     }
   }
 
-  /** Wrap transport.send: record the opening messages, and (STEP 5) each tools/call round */
+  /** Wrap transport.send: record the opening messages, and  each tools/call round */
   private tapOutgoing(transport: StdioClientTransport, info: ServerProtocolInfo, server: string): void {
     const send = transport.send.bind(transport);
     transport.send = (message: Parameters<typeof send>[0]) => {
@@ -276,7 +319,7 @@ export class McpHub {
     };
   }
 
-  /** STEP 5: watch responses to our tools/call requests, to see `input_required` rounds */
+  /** Elicitation: watch responses to our tools/call requests, to see `input_required` rounds */
   private tapIncoming(transport: StdioClientTransport, server: string): void {
     const onmessage = transport.onmessage;
     transport.onmessage = (message: Parameters<NonNullable<typeof onmessage>>[0]) => {
@@ -298,7 +341,7 @@ export class McpHub {
         }
         if (resultType === "input_required") call.pendingKeys = Object.keys((r.inputRequests as object) ?? {});
       }
-      // STEP 6: a response to one of OUR raw requests — hand it to the task session, not the SDK
+      // Tasks: a response to one of OUR raw requests — hand it to the task session, not the SDK
       const raw = m.id != null ? this.rawPending.get(key) : undefined;
       if (raw && (m.result || m.error)) {
         this.rawPending.delete(key);
@@ -313,7 +356,7 @@ export class McpHub {
     };
   }
 
-  // ── STEP 6: Tasks ────────────────────────────────────────────────
+  // ── Tasks: Tasks ────────────────────────────────────────────────
 
   /**
    * A task session from ext-tasks, wired to this server. `rawDispatch` is the "host-owned request
@@ -343,7 +386,7 @@ export class McpHub {
       rawDispatch: rawDispatch as never,
       v2RequestFraming: { protocolVersion, clientInfo: CLIENT_INFO, clientCapabilities: CLIENT_CAPABILITIES },
       // Every question a server asks through the session lands here: either MRTR input on a
-      // tools/call ("request-retry", like Step 5) or a running task's input_required ("task-update").
+      // tools/call ("request-retry", as in Elicitation) or a running task's input_required ("task-update").
       onInputRequest: (async (request: ApplicationInputRequest, ctx: ResolvedInputExchangeContext<CallContext | undefined>) => {
         if (request.kind !== "elicitation") throw new Error(`This host can't answer ${request.kind} requests`);
         const params = request.params as { message?: string; requestedSchema?: unknown; mode?: string };
@@ -472,13 +515,63 @@ export class McpHub {
     );
   }
 
-  /** STEP 6: ask the server to stop a task (tasks/cancel). Cooperative: the outcome arrives via onTask. */
+  /** Tasks: ask the server to stop a task (tasks/cancel). Cooperative: the outcome arrives via onTask. */
   async cancelTask(taskId: string): Promise<boolean> {
     const execution = this.executions.get(taskId);
     const task = this.tasks.get(taskId);
     if (!execution || !task) return false;
     await execution.cancel();
     return true;
+  }
+
+  // ── Skills ───────────────────────────────────────────────────────
+
+  private addSkill(server: string, entry: Skill): void {
+    const name = String(entry.frontmatter.name);
+    if (this.skills.has(name)) {
+      console.warn(`⚠ skill '${name}' from '${server}' clashes with one from '${this.skills.get(name)!.skill.server}', skipping`);
+      return;
+    }
+    const root = entry.uri.slice(0, entry.uri.lastIndexOf("/") + 1); // skill://allergen-guide/
+    const files = entry.resources === "dynamic" ? [] : entry.resources.map((r) => ({ path: r.uri.slice(root.length), uri: r.uri, size: r.size, digest: r.digest }));
+    this.skills.set(name, { entry, skill: { server, name, description: String(entry.frontmatter.description ?? ""), uri: entry.uri, files } });
+  }
+
+  listSkills(): HubSkill[] {
+    return [...this.skills.values()].map((s) => s.skill);
+  }
+
+  /**
+   * Read one file of a skill (default: its SKILL.md) with resources/read, verified against the listing.
+   * Throws for an unknown skill, an unlisted file, or a file whose size / digest / frontmatter don't match.
+   */
+  async readSkill(name: string, path = "SKILL.md"): Promise<SkillFileRead> {
+    const known = this.skills.get(name);
+    if (!known) throw new Error(`No skill named '${name}'. Available: ${[...this.skills.keys()].join(", ") || "none"}`);
+    const { entry, skill } = known;
+    const listed = skill.files.find((f) => f.path === path);
+    try {
+      const file = await this.skillClients.get(skill.server)!.read(entry, path);
+      const text = file.text ?? new TextDecoder().decode(file.bytes);
+      return {
+        server: skill.server,
+        skill: name,
+        path,
+        uri: file.uri,
+        size: file.bytes.length,
+        digest: listed?.digest ?? "",
+        verified: file.verified,
+        text,
+        body: file.body ?? text,
+        files: skill.files.map((f) => f.path),
+      };
+    } catch (err) {
+      if (err instanceof SkillVerificationError) {
+        const why = { unlisted: "isn't listed in the skill", size: "has the wrong size", digest: "doesn't match its sha256 digest", frontmatter: "has different frontmatter" }[err.reason];
+        throw new Error(`Refused ${path} of skill '${name}': the file ${why}. Files: ${skill.files.map((f) => f.path).join(", ")}`);
+      }
+      throw err;
+    }
   }
 
   listTasks(): HubTask[] {
@@ -537,7 +630,7 @@ export class McpHub {
     const owner = this.tools.get(name);
     if (!owner) return { text: `Unknown tool '${name}'`, isError: true, raw: null };
 
-    // STEP 5: mark this call active, so the elicitation handler and the wire taps
+    // Elicitation: mark this call active, so the elicitation handler and the wire taps
     // know which tool call (and which round) they belong to.
     const call: CallContext = { server: owner.server, tool: name, rounds: [], pendingKeys: [] };
     const rounds = () => (call.rounds.length > 1 ? { rounds: call.rounds } : {});
@@ -546,7 +639,7 @@ export class McpHub {
     try {
       const session = this.sessions.get(owner.server);
       if (session) {
-        // STEP 6: through the task session. It handles MRTR rounds itself (our onInputRequest).
+        // Tasks: through the task session. It handles MRTR rounds itself (our onInputRequest).
         // Each round is its own request, so the per-request timeout doesn't count time spent on a form.
         const execution = await session.callTool(name, args as never, { applicationContext: call, requestTimeoutMs: RAW_TIMEOUT_MS });
         if (execution.kind === "task") {

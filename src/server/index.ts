@@ -1,45 +1,33 @@
-// VERSION 2 — the same coffee shop, now an MCP App.
+// The MCP Beans coffee shop — an MCP server (TypeScript SDK v2, protocol 2026-07-28).
 //
-// Diff this file against server-v1.ts — the changes are deliberately small:
-//   1. get_menu is registered with registerAppTool and points at a UI resource
-//      via _meta.ui.resourceUri
-//   2. get_menu returns structuredContent (data for the UI) plus a short text
-//      summary (for the model)
-//   3. a new ui:// resource serves the HTML that renders the menu
-//   4. (Step 3) add_to_order and get_order ALSO return structuredContent, so the
-//      menu app can call them and read the order without parsing text. They stay
-//      plain tools — no UI of their own.
-// clear_order and menu.ts are unchanged.
+// Tools:   get_menu · add_to_order · get_order · clear_order · checkout · place_catering_order
+// Each feature this server demonstrates, and where to find it below:
 //
-// STEP 4 — moved to the v2 SDK (@modelcontextprotocol/server, spec 2026-07-28):
-//   a. imports come from @modelcontextprotocol/server (+ /stdio) instead of @modelcontextprotocol/sdk
-//   b. input schemas are full z.object(...) schemas (raw { field: z.x() } shapes are deprecated)
-//   c. the server is built by a FACTORY and served with serveStdio(): the client's first
-//      message decides the era — `server/discover` (2026-07-28, stateless) or the old
-//      `initialize` handshake (2025) — and the same tools serve both
-//   d. there's no `initialize` any more on the modern era, so "does this host render
-//      MCP Apps?" is answered PER REQUEST, from the capabilities the client attaches
-//      to every call (ctx.mcpReq.envelope), instead of once in oninitialized
-// The tools themselves — names, schemas, results — are unchanged.
+// PROTOCOL (2026-07-28) — the server is built by a FACTORY and served with serveStdio(). The client's
+//   first message picks the era: `server/discover` (2026-07-28: stateless, every request carries its own
+//   version and capabilities in _meta) or the older `initialize` handshake. The same tools serve both.
+//   With no handshake, "what can this host do?" is answered PER REQUEST, from ctx.mcpReq.envelope.
 //
-// STEP 5 — Elicitation: a tool can ask the USER a question mid-call.
-//   On 2026-07-28 this is a "multi round-trip request" (MRTR): instead of a result, the tool
-//   returns `inputRequired({ inputRequests: { key: inputRequired.elicit({ message, requestedSchema }) } })`.
-//   The host shows the user a form, then RETRIES the same tools/call with the answers in
-//   `inputResponses`. The server keeps no memory between the two rounds — anything it needs
-//   to remember rides along in `requestState` (signed, because it comes back via the client).
-//   • add_to_order — asks "which milk?" when a milk drink is ordered without one
-//   • checkout     — NEW tool: asks for a name for the cup, a pickup time and a final confirmation
-//   If the host didn't declare the elicitation capability, both fall back to plain text for Claude.
+// MCP APPS — get_menu is an app tool: it points at a ui:// resource (_meta.ui.resourceUri) whose HTML
+//   the host renders in a sandboxed iframe. It returns two audiences: `content` (short text for the
+//   model) and `structuredContent` (full data for the UI). add_to_order / get_order also return
+//   structuredContent, so the menu app can call them directly.
 //
-// STEP 6 — Tasks: long-running work that outlives the request (see tasks.ts for the runtime).
-//   A tool returns `{ resultType: "task", taskId, … }` straight away and keeps working in the
-//   background; the host polls tasks/get, answers questions with tasks/update, and can tasks/cancel.
-//   • checkout             — after the confirmation form, the order is brewed as a task, drink by drink.
-//                            Mid-brew it can ask the customer something: we've run out of oat milk!
-//   • place_catering_order — NEW: a big batch that takes a while; a good one to cancel midway
-//   Only hosts that declared io.modelcontextprotocol/tasks on the request get a task. Others get the
-//   old immediate result from checkout, and an explanation from place_catering_order.
+// ELICITATION — a tool asks the USER mid-call (a "multi round-trip request"). Instead of a result it
+//   returns inputRequired({ inputRequests: { key: inputRequired.elicit({ message, requestedSchema }) } });
+//   the host shows a form and RETRIES the same call with the answers in `inputResponses`. Anything the
+//   server must remember between rounds rides in a signed `requestState`.
+//   • add_to_order asks "which milk?" · checkout asks for a name, a pickup time and a confirmation
+//
+// TASKS — long-running work (runtime in tasks.ts). The tool returns { resultType: "task", taskId, … }
+//   at once and keeps working; the host polls tasks/get, answers questions with tasks/update, and can
+//   tasks/cancel. • checkout brews the order as a task (and asks mid-brew when we're out of oat milk)
+//   • place_catering_order is a long batch job, good for trying Cancel
+//
+// SKILLS — playbooks in ./skills (SKILL.md + reference files), served with the SDK's skills extension:
+//   skills/list gives hosts the catalog; files are read as skill:// resources only when needed.
+//
+// Every feature degrades gracefully: a host without forms, tasks or app support still gets useful text.
 
 import { randomBytes, randomInt } from "node:crypto";
 import {
@@ -74,6 +62,14 @@ import {
 } from "./menu.js";
 import { buildMenuAppHtml } from "./ui/build.js";
 import { TaskStore, clientSupportsTasks, type TaskWork } from "./tasks.js";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
+
+// ── Skills: every folder under ./skills with a SKILL.md is one skill ──
+// loadSkills reads the folder once, checks each SKILL.md's frontmatter (name + description),
+// and computes each file's size and sha256 digest — hosts verify files against those.
+const skills = await loadSkills(path.join(path.dirname(fileURLToPath(import.meta.url)), "skills"));
 
 const MENU_UI_URI = "ui://coffee-shop/menu.html";
 
@@ -84,7 +80,7 @@ function clientCaps(server: McpServer, ctx: ServerContext): ClientCapabilities |
   return (envelope[CLIENT_CAPABILITIES_META_KEY] as ClientCapabilities | undefined) ?? server.server.getClientCapabilities();
 }
 
-/** STEP 4: which protocol era + host capabilities came with THIS request. */
+/** Protocol: which protocol era + host capabilities came with THIS request. */
 function describeCaller(server: McpServer, ctx: ServerContext): string {
   const envelope = (ctx.mcpReq.envelope ?? {}) as Record<string, unknown>;
   const version = envelope[PROTOCOL_VERSION_META_KEY] as string | undefined;
@@ -93,14 +89,14 @@ function describeCaller(server: McpServer, ctx: ServerContext): string {
   return `${era} · MCP Apps ${ui ? "supported" : "NOT supported"}`;
 }
 
-/** STEP 5: may we ask this client's user a question with a form? (an empty `elicitation: {}` means form mode) */
+/** Elicitation: may we ask this client's user a question with a form? (an empty `elicitation: {}` means form mode) */
 function canAskUser(server: McpServer, ctx: ServerContext): boolean {
   return clientCaps(server, ctx)?.elicitation != null;
 }
 
 const money = (n: number) => `$${n.toFixed(2)}`;
 
-// ── STEP 5: the forms (requestedSchema) ───────────────────────────
+// ── Elicitation: the forms (requestedSchema) ───────────────────────────
 // Elicitation schemas are deliberately simple: one flat object of strings, numbers,
 // booleans and enums. We write the wire JSON by hand so you can see exactly what's sent,
 // and keep a matching zod schema to validate the answer when it comes back.
@@ -157,7 +153,7 @@ interface CheckoutState {
 }
 const stateCodec = createRequestStateCodec<CheckoutState>({ key: randomBytes(32), ttlSeconds: 600 });
 
-// ── STEP 6: the background work ────────────────────────────────
+// ── Tasks: the background work ────────────────────────────────
 // One store for the whole process: serveStdio may build more than one server instance from the
 // factory, and tasks/get must find a task whichever instance created it.
 const tasks = new TaskStore({ ttlMs: 30 * 60_000, pollIntervalMs: 1000 });
@@ -279,13 +275,14 @@ async function brewOrder(t: TaskWork, placed: PlacedOrder) {
 
 function buildServer(): McpServer {
   const server = new McpServer(
-    { name: "coffee-shop-v2", version: "2.3.0" },
+    { name: "coffee-shop", version: "1.0.0" },
     {
-      requestState: { verify: stateCodec.verify }, // STEP 5: reject tampered/expired requestState
-      capabilities: TaskStore.capability, // STEP 6: advertise the tasks extension in server/discover
+      requestState: { verify: stateCodec.verify }, // Elicitation: reject tampered/expired requestState
+      capabilities: TaskStore.capability, // Tasks: advertise the tasks extension in server/discover
     },
   );
-  tasks.attach(server); // STEP 6: tasks/get, tasks/update, tasks/cancel
+  tasks.attach(server); // Tasks: tasks/get, tasks/update, tasks/cancel
+  skills.attach(server); // Skills: skills/list, skills/get, the skill:// resources, and the capability
 
   // ── The UI resource ─────────────────────────────────────────────
   // A ui:// resource whose content is a single, self-contained HTML document.
@@ -312,7 +309,7 @@ function buildServer(): McpServer {
     }),
   );
 
-  // ── Tool 1: get_menu — an app tool ──────────────────────────────
+  // ── get_menu — an app tool ──────────────────────────────
   registerAppTool(
     server,
     "get_menu",
@@ -349,7 +346,7 @@ function buildServer(): McpServer {
     },
   );
 
-  // ── Tool 2: add_to_order (+ structuredContent for app callers) ──
+  // ── add_to_order (+ structuredContent for app callers) ──
   server.registerTool(
     "add_to_order",
     {
@@ -370,7 +367,7 @@ function buildServer(): McpServer {
         return { isError: true, content: [{ type: "text", text: `No menu item with id '${item_id}'.` }] };
       }
 
-      // STEP 5: a milk drink with no milk chosen → ask the customer (not the model)
+      // Elicitation: a milk drink with no milk chosen → ask the customer (not the model)
       let note = "";
       if (takesMilk(item) && !milk && canAskUser(server, ctx)) {
         const answer = inputResponse(ctx.mcpReq.inputResponses, "milk");
@@ -404,7 +401,7 @@ function buildServer(): McpServer {
     },
   );
 
-  // ── Tool 5 (STEP 5): checkout — confirm with the customer, then place the order ──
+  // ── checkout — confirm with the customer, then place the order ──
   server.registerTool(
     "checkout",
     {
@@ -467,7 +464,7 @@ function buildServer(): McpServer {
       clearOrder();
       console.error(`☕ checkout → placed ${orderNo} for ${details.name}`);
 
-      // STEP 6: the form was answered within the call (the spec says to resolve MRTR input BEFORE
+      // Tasks: the form was answered within the call (the spec says to resolve MRTR input BEFORE
       // creating a task). The slow part, making the drinks, becomes a task if the host can follow one.
       if (clientSupportsTasks(ctx)) {
         return tasks.start(`Order ${orderNo} placed — starting on it`, (t) => brewOrder(t, placed));
@@ -484,7 +481,7 @@ function buildServer(): McpServer {
     },
   );
 
-  // ── Tool 6 (STEP 6): place_catering_order — a long job that's always a task ──
+  // ── place_catering_order — a long job that's always a task ──
   server.registerTool(
     "place_catering_order",
     {
@@ -531,7 +528,7 @@ function buildServer(): McpServer {
     },
   );
 
-  // ── Tool 3: get_order (+ structuredContent for app callers) ─────
+  // ── get_order (+ structuredContent for app callers) ─────
   server.registerTool(
     "get_order",
     { title: "Get Order", description: "Show everything in the current order and the total." },
@@ -545,7 +542,7 @@ function buildServer(): McpServer {
     },
   );
 
-  // ── Tool 4: clear_order ─────────────────────────────────────────
+  // ── clear_order ─────────────────────────────────────────
   server.registerTool("clear_order", { title: "Clear Order", description: "Remove everything from the current order." }, async () => {
     clearOrder();
     return { content: [{ type: "text", text: "Order cleared." }] };
@@ -554,8 +551,8 @@ function buildServer(): McpServer {
   return server;
 }
 
-// STEP 4: serveStdio owns the connection. The opening message picks the era; one server
+// Protocol: serveStdio owns the connection. The opening message picks the era; one server
 // instance from the factory is then pinned to this connection. (The order in menu.ts is
 // module state, so every instance shares it.)
 serveStdio(buildServer, { onerror: (err) => console.error("☕ server error:", err) });
-console.error("☕ coffee-shop-v2 running on stdio (MCP 2026-07-28 + 2025 fallback)");
+console.error("☕ coffee-shop running on stdio (MCP 2026-07-28 + 2025 fallback)");

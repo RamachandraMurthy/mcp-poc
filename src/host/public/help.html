@@ -74,13 +74,13 @@
             <span class="g-sub">A tool call becomes a job the host polls until it finishes.</span>
           </a>
           <a class="glance-card" href="#skills">
-            <span class="g-head"><span class="g-name">Skills over MCP</span><span class="pill next">Not built yet</span></span>
+            <span class="g-head"><span class="g-name">Skills over MCP</span><span class="pill live">Live</span></span>
             <span class="g-q">“Here's how to use me well”</span>
             <span class="g-sub">The server ships playbooks the model loads only when needed.</span>
           </a>
         </div>
-        <p class="legend"><span class="pill live">Live</span> works in this demo, so you can try it in the chat.
-          <span class="pill next">Not built yet</span> is explained here; the demo hasn't been built.</p>
+        <p class="legend">Every feature here is <span class="pill live">Live</span> in the chat: pick its lesson in the top bar,
+          try the prompts, and open <b>Under the hood</b> to see each request on the wire.</p>
       </section>
 
       <!-- ── Timeline ─────────────────────────────────────────── -->
@@ -150,19 +150,20 @@
           <li><b>Auth hardening</b> — closer alignment with OAuth 2.0 / OpenID Connect (issuer checks, credentials bound to their issuer).</li>
         </ul>
 
-        <h3>What you can see in this POC</h3>
-        <p>The chatbot uses the v2 client with <code>versionNegotiation: { mode: "auto" }</code>. It talks to both kinds of server
-          and shows the difference in <b>Under the hood → MCP servers</b>:</p>
+        <h3>In this demo</h3>
+        <p>The coffee shop server answers <b>both</b> kinds of client from one factory (<code>serveStdio</code>): the client's first
+          message decides the era. The chatbot connects the modern way; <b>Under the hood → MCP servers</b> shows its opening
+          messages and the <code>_meta</code> envelope. <code>npm run check:protocol</code> connects once each way:</p>
         <div class="compare">
           <figure>
-            <figcaption><span class="era legacy">2025-11-25 · legacy</span> coffee-shop-v1 (SDK 1.x)</figcaption>
+            <figcaption><span class="era legacy">2025-11-25 · older client</span> versionNegotiation: "legacy"</figcaption>
             <pre><code>→ initialize
 → notifications/initialized
 → tools/list
   { "method": "tools/list", "id": 1 }</code></pre>
           </figure>
           <figure>
-            <figcaption><span class="era modern">2026-07-28 · stateless</span> coffee-shop-v2 (SDK 2.x)</figcaption>
+            <figcaption><span class="era modern">2026-07-28 · stateless</span> versionNegotiation: "auto"</figcaption>
             <pre><code>→ tools/list
   { "method": "tools/list", "params": { "_meta": {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -172,10 +173,9 @@
           </figure>
         </div>
         <p class="note">Where did <code>server/discover</code> go? On stdio the SDK runs the discover probe on a short-lived
-          sibling process, so the real session starts directly with <code>tools/list</code>. Run <code>npm run check:protocol</code>
-          to print both side by side.</p>
+          side process, so the real session starts directly with <code>tools/list</code>.</p>
 
-        <h3>Migrating a server (TypeScript)</h3>
+        <h3>Moving a server to SDK v2 (TypeScript)</h3>
         <ol class="steps">
           <li><code>@modelcontextprotocol/sdk</code> → <code>@modelcontextprotocol/server</code> and
             <code>@modelcontextprotocol/client</code> (2.x). Stdio transports live at <code>…/server/stdio</code> and
@@ -276,7 +276,9 @@ server.registerTool("checkout", { inputSchema: z.object({}) }, async (_args, ctx
   const answer = acceptedContent(ctx.mcpReq.inputResponses, "confirm", schema);
   if (!answer) {
     return inputRequired({
-      inputRequests: { confirm: inputRequired.elicit({ message: "Name for the cup?", requestedSchema: schema }) },
+      inputRequests: {
+        confirm: inputRequired.elicit({ message: "Name for the cup?", requestedSchema: schema }),
+      },
     });
   }
   return { content: [{ type: "text", text: `Order placed for ${answer.name}` }] };
@@ -284,7 +286,7 @@ server.registerTool("checkout", { inputSchema: z.object({}) }, async (_args, ctx
         <p class="note">On the client, the SDK can fulfil <code>input_required</code> automatically through your
           <code>elicitation/create</code> handler and retry for you (<code>inputRequired.autoFulfill</code>, on by default).</p>
 
-        <h3>What you can see in this POC</h3>
+        <h3>In this demo</h3>
         <div class="table-wrap"><table>
           <thead><tr><th>Tool</th><th>Asks when…</th><th>The form</th></tr></thead>
           <tbody>
@@ -387,8 +389,8 @@ server.registerTool("checkout", { inputSchema: z.object({}) }, async (_args, ctx
         <h3>In TypeScript</h3>
         <p>The extension isn't in the core SDK. On the <b>client</b>, <code>@modelcontextprotocol/ext-tasks</code> (0.2) does the
           polling, the questions and cancellation. On the <b>server</b> there's no helper yet, but the core SDK lets a tool return
-          its own <code>resultType</code>, and custom methods go in with <code>setRequestHandler</code>. This POC's
-          <code>src/tasks.ts</code> is a small runtime built on that:</p>
+          its own <code>resultType</code>, and custom methods go in with <code>setRequestHandler</code>. This demo's
+          <code>src/server/tasks.ts</code> is a small runtime built on that:</p>
         <pre class="code"><code>// server — the tool answers at once; the work carries on in the background
 server.registerTool("checkout", { inputSchema: z.object({}) }, async (_args, ctx) =&gt; {
   if (!clientSupportsTasks(ctx)) return placeOrderNow();  // old clients: a normal result
@@ -414,7 +416,7 @@ if (execution.kind === "task") {
           <code>input_required</code> result types, so it rejects <code>"task"</code>. The session needs a raw path to the server.
           Here, the hub writes those JSON-RPC requests straight onto the stdio transport and takes the matching responses back before the SDK sees them.</p>
 
-        <h3>What you can see in this POC</h3>
+        <h3>In this demo</h3>
         <div class="table-wrap"><table>
           <thead><tr><th>Tool</th><th>Becomes a task…</th><th>Along the way</th></tr></thead>
           <tbody>
@@ -449,7 +451,8 @@ if (execution.kind === "task") {
       <section id="skills">
         <div class="sec-head">
           <h2>Skills over MCP</h2>
-          <span class="pill next">Not built yet</span>
+          <span class="pill live">Live</span>
+          <a class="try" href="/#skills">Try it →</a>
         </div>
         <p class="sec-lede">A server can publish <b>skills</b>: folders with a <code>SKILL.md</code> playbook (plus optional
           supporting files) that teach the model how to do a job with the server's tools. Hosts load them
@@ -457,31 +460,65 @@ if (execution.kind === "task") {
 
         <h3>How it works</h3>
         <ol class="seq">
-          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>skills/list</code><span class="why">The catalog: each skill's URI, frontmatter, file list + digests</span></li>
-          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-model">Claude</span><code>names + descriptions</code><span class="why">Only the short catalog goes into context</span></li>
-          <li><span class="actor actor-model">Claude</span><span class="to">→</span><span class="actor actor-host">Host</span><code>“load barista-allergens”</code><span class="why">The model decides a skill is relevant</span></li>
-          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>resources/read skill://…/SKILL.md</code><span class="why">The full playbook, fetched only now</span></li>
-          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>resources/read skill://…/reference.md</code><span class="why">Supporting files only if the playbook needs them</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>skills/list</code><span class="why">At startup: each skill's URI, frontmatter, and file list with sizes + sha256 digests</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-model">Claude</span><code>names + descriptions</code><span class="why">Only the short catalog goes into the prompt</span></li>
+          <li><span class="actor actor-model">Claude</span><span class="to">→</span><span class="actor actor-host">Host</span><code>load_skill("allergen-guide")</code><span class="why">The model decides a skill fits the request</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>resources/read skill://allergen-guide/SKILL.md</code><span class="why">Fetched only now, and checked against the listing</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>resources/read …/references/allergens.md</code><span class="why">Supporting files only if the playbook says so</span></li>
         </ol>
 
-        <pre class="code"><code>skill://barista-allergens/SKILL.md
+        <pre class="code"><code>src/server/skills/allergen-guide/SKILL.md   →  skill://allergen-guide/SKILL.md
 ---
-name: barista-allergens
-description: Recommend drinks and pastries that avoid a customer's allergens.
+name: allergen-guide
+description: Use when a customer mentions an allergy, intolerance or dietary need…
 ---
-1. Ask which allergens to avoid if the customer hasn't said.
-2. Call get_menu, then exclude items containing them (see allergens.md).
-3. Offer milk swaps (oat / almond) before ruling a drink out.</code></pre>
+1. Pin down what to avoid…
+2. Look every item up. Read references/allergens.md and check each item…
+3. Swap milk before ruling a drink out…</code></pre>
 
         <ul class="facts">
           <li>Extension id <code>io.modelcontextprotocol/skills</code>. Servers implement <code>skills/list</code> and
             <code>skills/get</code>. Files are ordinary MCP <b>resources</b> (usually <code>skill://</code> URIs).</li>
           <li><code>SKILL.md</code> starts with YAML frontmatter containing at least <code>name</code> and <code>description</code>,
-            using the Agent Skills format.</li>
+            using the Agent Skills format. The <b>description</b> is what the model chooses by, so write it as "Use when…".</li>
           <li>Hosts verify each file's size and <code>sha256</code> digest, and need user approval before a skill runs code or
             reads files from another server.</li>
-          <li>The TypeScript SDK has it built in: <code>@modelcontextprotocol/server/ext/skills</code>, plus
-            <code>loadSkills("./skills")</code> from <code>…/ext/skills/node</code>.</li>
+          <li><b>How the model reaches skills is the host's choice.</b> The protocol serves the files; it doesn't say how they
+            get to the model. This chatbot uses a catalog in the system prompt plus two host tools.</li>
+        </ul>
+
+        <h3>In the TypeScript SDK (v2)</h3>
+        <pre class="code"><code>// server — every folder under ./skills with a SKILL.md is one skill
+import { loadSkills } from "@modelcontextprotocol/server/ext/skills/node";
+const skills = await loadSkills("./skills"); // reads frontmatter, sizes + digests
+skills.attach(server);                        // skills/list, skills/get, skill:// files
+
+// host — list once, read on demand; every read is verified against the listing
+import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
+const sc = new SkillsClient(client);
+const { skills: catalog } = await sc.list();
+const file = await sc.read(catalog[0], "references/allergens.md");
+// a file that isn't listed, or doesn't match its size or digest → SkillVerificationError</code></pre>
+
+        <h3>In this demo</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Skill</th><th>Claude loads it when…</th><th>Files</th></tr></thead>
+          <tbody>
+            <tr><td><code>allergen-guide</code></td><td>someone mentions an allergy or dietary need</td><td>SKILL.md + <code>references/allergens.md</code> (an allergen table per item)</td></tr>
+            <tr><td><code>pairing-guide</code></td><td>someone asks what goes well with something</td><td>SKILL.md (a pairing table)</td></tr>
+            <tr><td><code>catering-planner</code></td><td>someone wants drinks for a group</td><td>SKILL.md + <code>references/sizing.md</code>; ends in <a href="#tasks">catering tasks</a></td></tr>
+          </tbody>
+        </table></div>
+        <ul class="facts">
+          <li><b>In the chat</b>, each file Claude reads shows as a card: which skill, which file, its size, and a
+            <b>verified</b> badge. Open it to read the playbook Claude followed.</li>
+          <li><b>Under the hood → MCP servers</b> lists the catalog and the cost: about 136 tokens in the prompt, against about
+            1.9k if every file were loaded up front.</li>
+          <li><b>Under the hood → Activity</b>, a skill call shows the <code>resources/read</code> request and the size and
+            digest it was checked against.</li>
+          <li>Try "Just a small latte": no skill fits, so none is loaded.</li>
+          <li><code>npm run check:skills</code> lists, reads and verifies without a browser, and shows that a file the skill
+            doesn't list is refused.</li>
         </ul>
 
         <h3>Where you'd use it</h3>
@@ -568,7 +605,7 @@ description: Recommend drinks and pastries that avoid a customer's allergens.
             </ul>
           </div>
         </div>
-        <p class="note">Status labels reflect this POC as of November 2026. Specs and SDKs move quickly, so check the linked pages for the latest.</p>
+        <p class="note">Written in November 2026. Specs and SDKs move quickly, so check the linked pages for the latest.</p>
       </section>
     </main>
   </div>

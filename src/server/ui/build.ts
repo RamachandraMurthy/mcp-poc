@@ -1,4 +1,4 @@
-// Turns src/ui/menu.html + src/ui/menu-app.ts into ONE self-contained HTML document.
+// Turns menu.html + menu-app.ts (this folder) into ONE self-contained HTML document.
 //
 // Why: an MCP App's UI resource is a single HTML string. The host drops it into a
 // sandboxed iframe with a strict CSP, so it can't load our .ts file or npm packages
