@@ -8,6 +8,10 @@
 //
 // MCP Apps (Step 2): if a tool declares a ui:// resource, we also send the full
 // tool result to the browser, which renders the server's UI in a sandboxed iframe.
+//
+// Tasks (Step 6): a tool call may come back as a TASK. Claude's turn doesn't wait for it: Claude
+// is told a task started, the browser gets live updates over /api/events, and when the task
+// ends, its outcome is handed to Claude as a <task_update> with the customer's next message.
 
 import express from "express";
 import path from "node:path";
@@ -17,7 +21,7 @@ import { build } from "esbuild";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { randomUUID } from "node:crypto";
 import type { Response } from "express";
-import { McpHub, type ElicitationAsk, type WireRound } from "./mcp-hub.js";
+import { McpHub, isTaskDone, type ElicitationAsk, type HubTask, type WireRound } from "./mcp-hub.js";
 import type { ElicitResult } from "@modelcontextprotocol/client";
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -29,7 +33,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const SYSTEM_PROMPT = `You are the friendly barista assistant for "MCP Beans" coffee shop.
 Help customers browse the menu and place orders using the tools you have.
 Always use the tools for menu items, prices and the order — never invent items or prices.
-Keep replies short and warm. Your replies are rendered as Markdown: use a table when listing
+Keep replies short and warm, and speak only to the customer: don't narrate your own reasoning
+or tool choices (no "Size not specified, so…"). Your replies are rendered as Markdown: use a table when listing
 menu items or an order, and bold for totals. Don't show internal item ids to the customer.
 Some tools show the customer an interactive view. When a tool result says its content is
 already displayed, don't repeat it — just add a short, helpful line.
@@ -38,7 +43,12 @@ interactive app they are using (for example, items they added to the order by cl
 Treat it as up-to-date fact; the customer didn't type it, so don't quote it back verbatim.
 Some tools ask the customer directly with a form (for example which milk they want, or the
 checkout confirmation). Don't ask those questions yourself first: call the tool, and the tool
-result tells you what the customer chose — or that they declined, which you should respect.`;
+result tells you what the customer chose — or that they declined, which you should respect.
+Some tools start a background task instead of answering right away (checkout, catering orders):
+the tool result says so. The customer watches it live in a progress card, which also has a Cancel
+button. Don't call tools to check on a task and don't say it's done until you're told. When a task
+ends, a <task_update> block arrives at the start of a later customer message with the outcome:
+mention it briefly and warmly. You can't cancel a task yourself; point the customer to the Cancel button.`;
 
 // ── 1. Connect to MCP servers ──────────────────────────────────────
 const hub = new McpHub();
@@ -75,6 +85,29 @@ hub.onElicit = (ask) =>
     pendingAsks.set(id, { resolve, timer, ask });
     broadcast({ type: "elicitation", id, ...ask, expiresInMs: ELICITATION_TIMEOUT_MS });
   });
+
+// ── STEP 6: Tasks — live updates to the browser, outcomes to Claude ──
+// Every change to a task the hub follows goes to the browser. When one ends, we queue its outcome
+// for Claude: the HOST decides how a background result reaches the model (here: with the next message).
+const taskUpdatesForClaude = new Map<string, HubTask>(); // ended, not yet told to Claude
+const reported = new Set<string>();
+
+function taskOutcomeText(t: HubTask): string {
+  const body =
+    t.status === "completed" ? (t.resultText ?? "(no text)")
+    : t.status === "cancelled" ? `The customer cancelled this task. Last progress: “${t.statusMessage ?? "?"}”.`
+    : `The task failed: ${t.error ?? "unknown error"}.`;
+  return `<task_update tool="${t.tool}" taskId="${t.taskId}" status="${t.status}">\n${body}\n</task_update>`;
+}
+
+hub.onTask = (task) => {
+  broadcast({ type: "task", task });
+  if (isTaskDone(task) && !reported.has(task.taskId)) {
+    reported.add(task.taskId);
+    taskUpdatesForClaude.set(task.taskId, task);
+    broadcast({ type: "task_queued_for_claude", taskIds: [...taskUpdatesForClaude.keys()] });
+  }
+};
 
 await hub.connectAll(path.resolve(CONFIG));
 
@@ -124,6 +157,7 @@ type TraceEvent =
       ui?: { resourceUri: string }; // MCP Apps: render this UI with the result
       mcpResult?: CallToolResult; // MCP Apps: the full result the UI receives (incl. structuredContent)
       rounds?: WireRound[]; // STEP 5: multi round-trip — each request/response, and what the user answered
+      task?: HubTask; // STEP 6: the call became a background task
     }
   | { type: "assistant_text"; text: string };
 
@@ -142,21 +176,31 @@ interface AppContext {
   text: string;
 }
 
-async function runTurn(userText: string, appContext: AppContext[] = []): Promise<{ events: TraceEvent[]; stats: TurnStats }> {
+/** STEP 6: a task outcome that rode along with this turn's user message */
+interface TaskUpdateSent {
+  taskId: string;
+  tool: string;
+  status: string;
+  text: string;
+}
+
+async function runTurn(userText: string, appContext: AppContext[] = []): Promise<{ events: TraceEvent[]; stats: TurnStats; taskUpdates: TaskUpdateSent[] }> {
   if (!anthropic) throw new Error("No API key. Add ANTHROPIC_API_KEY to .env and restart.");
-  history.push({
-    role: "user",
-    content: appContext.length
-      ? [
-          ...appContext.map((c) => ({ type: "text" as const, text: `<app_context source="${c.source}">\n${c.text}\n</app_context>` })),
-          { type: "text" as const, text: userText },
-        ]
-      : userText,
-  });
+  // STEP 6: tasks that ended since the last message — Claude hears about them now
+  const ended = [...taskUpdatesForClaude.values()];
+  taskUpdatesForClaude.clear();
+  const taskUpdates = ended.map((t) => ({ taskId: t.taskId, tool: t.tool, status: t.status, text: taskOutcomeText(t) }));
+  const preface = [
+    ...taskUpdates.map((u) => ({ type: "text" as const, text: u.text })),
+    ...appContext.map((c) => ({ type: "text" as const, text: `<app_context source="${c.source}">\n${c.text}\n</app_context>` })),
+  ];
+  history.push({ role: "user", content: preface.length ? [...preface, { type: "text" as const, text: userText }] : userText });
+  if (ended.length) broadcast({ type: "task_queued_for_claude", taskIds: [] });
+
   const trace: TraceEvent[] = [];
   const stats: TurnStats = { claudeCalls: 0, inputTokens: 0, outputTokens: 0, ms: 0 };
   const started = Date.now();
-  const done = () => ({ events: trace, stats: { ...stats, ms: Date.now() - started } });
+  const done = () => ({ events: trace, stats: { ...stats, ms: Date.now() - started }, taskUpdates });
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     const response = await anthropic.beta.messages.create({
@@ -211,6 +255,7 @@ async function runTurn(userText: string, appContext: AppContext[] = []): Promise
         ms: Date.now() - started,
         ...(resourceUri && outcome.raw ? { ui: { resourceUri }, mcpResult: outcome.raw } : {}),
         ...("rounds" in outcome && outcome.rounds ? { rounds: outcome.rounds } : {}),
+        ...("task" in outcome && outcome.task ? { task: outcome.task } : {}),
       });
       toolResults.push({ type: "tool_result", tool_use_id: block.id, content: outcome.text, is_error: outcome.isError });
     }
@@ -318,7 +363,8 @@ app.get("/api/events", (req, res) => {
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
   res.write(": connected\n\n");
   eventClients.add(res);
-  // A page that (re)connects should see questions that are still waiting for an answer
+  // A page that (re)connects should see the tasks we follow, and questions still waiting for an answer
+  for (const task of hub.listTasks()) res.write(`data: ${JSON.stringify({ type: "task", task })}\n\n`);
   for (const [id, { ask }] of pendingAsks) res.write(`data: ${JSON.stringify({ type: "elicitation", id, ...ask })}\n\n`);
   const keepAlive = setInterval(() => res.write(": ping\n\n"), 25_000);
   req.on("close", () => {
@@ -337,8 +383,20 @@ app.post("/api/elicitation/:id", (req, res) => {
   res.status(ok ? 200 : 404).json(ok ? { ok: true } : { error: "This question is no longer waiting for an answer." });
 });
 
+// STEP 6: the customer pressed Cancel on a task card → tasks/cancel. The outcome arrives via onTask.
+app.post("/api/tasks/:id/cancel", async (req, res) => {
+  try {
+    const ok = await hub.cancelTask(String(req.params.id));
+    res.status(ok ? 200 : 404).json(ok ? { ok: true } : { error: "That task isn't running any more." });
+  } catch (err) {
+    res.status(502).json({ error: (err as Error).message });
+  }
+});
+
 app.post("/api/reset", async (_req, res) => {
   for (const id of [...pendingAsks.keys()]) settleAsk(id, { action: "cancel" }, "reset");
+  await hub.resetTasks(); // STEP 6: a new chat stops the old chat's tasks
+  taskUpdatesForClaude.clear();
   history = [];
   await hub.callTool("clear_order", {}).catch(() => {});
   res.json({ ok: true });

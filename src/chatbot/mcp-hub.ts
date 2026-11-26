@@ -17,10 +17,32 @@
 //     handler, which hands the form to the browser (onElicit) and waits for the user
 //   • the SDK then RETRIES the call with `inputResponses` + the echoed `requestState`
 //   • we record every round (request → response) per tool call, so the inspector can show it
+//
+// STEP 6 — Tasks (the host side), with @modelcontextprotocol/ext-tasks:
+//   • if a server advertises io.modelcontextprotocol/tasks, its tool calls go through a task
+//     SESSION from ext-tasks. The session adds the extension to each request's capabilities and
+//     accepts either answer: a normal result, or `resultType: "task"`.
+//   • the core client SDK rejects resultType "task" (it only knows complete / input_required),
+//     so the session needs a raw path to the server: `rawDispatch` writes JSON-RPC straight onto
+//     the stdio transport, and we pick the responses off before the SDK sees them
+//   • a task call returns at once. A background driver polls tasks/get, routes questions
+//     (input_required) to onElicit and answers with tasks/update, and reports every change via onTask.
 
 import { readFile } from "node:fs/promises";
 import { Client, type CallToolResult, type ElicitRequest, type ElicitResult, type Tool } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import {
+  createTaskSessionFromClient,
+  resultFromTaskOutcome,
+  DispatchError,
+  type ApplicationInputRequest,
+  type JsonRpcResponse,
+  type ResolvedInputExchangeContext,
+  type TaskEnabledSession,
+  type TaskState,
+  type TaskView,
+  type ToolExecution,
+} from "@modelcontextprotocol/ext-tasks/client";
 import { getToolUiResourceUri, isToolVisibilityAppOnly, isToolVisibilityModelOnly } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 
@@ -30,6 +52,9 @@ const CLIENT_CAPABILITIES = {
   extensions: { [EXTENSION_ID]: { mimeTypes: [RESOURCE_MIME_TYPE] } }, // MCP Apps
   elicitation: { form: {} }, // STEP 5: we can show the user a form (no URL mode)
 };
+const CLIENT_INFO = { name: "coffee-chatbot", version: "2.1.0" };
+const TASKS_EXTENSION = "io.modelcontextprotocol/tasks";
+const RAW_TIMEOUT_MS = 60_000;
 
 /** STEP 5: one form a server wants the user to fill in */
 export interface ElicitationAsk {
@@ -38,7 +63,40 @@ export interface ElicitationAsk {
   key: string | null; // the inputRequests key, when we can tell
   message: string;
   requestedSchema: unknown;
+  taskId?: string; // STEP 6: asked by a running task (input_required → tasks/update), not by a tool call
 }
+
+/** STEP 6: one line of a task's wire log, for the inspector. Repeated polls collapse into one line. */
+export interface TaskWireEntry {
+  dir: "host → server" | "server → host" | "you → host";
+  method: string; // tools/call, tasks/get, tasks/update, tasks/cancel, or the answer's action
+  status?: string; // the task status (or resultType) the response carried
+  detail?: string; // statusMessage, the question key, or the answer
+  count: number; // how many identical polls this line stands for
+}
+
+/** STEP 6: everything the host knows about one task — sent to the browser on every change */
+export interface HubTask {
+  taskId: string;
+  server: string;
+  tool: string;
+  input: unknown;
+  status: TaskState;
+  statusMessage?: string;
+  ttlMs: number | null;
+  pollIntervalMs?: number;
+  startedAt: number;
+  endedAt?: number;
+  steps: { message: string; at: number }[]; // each distinct statusMessage, in order
+  wire: TaskWireEntry[];
+  polls: number;
+  resultText?: string; // completed: the result's text (what Claude will be told)
+  result?: CallToolResult; // completed: the full tools/call result
+  error?: string; // failed
+}
+
+const TERMINAL: TaskState[] = ["completed", "failed", "cancelled"];
+export const isTaskDone = (t: HubTask) => t.endedAt != null;
 
 /** STEP 5: one round of a multi round-trip tools/call, as seen on the wire */
 export interface WireRound {
@@ -77,6 +135,19 @@ export interface ToolCallOutcome {
   isError: boolean;
   raw: CallToolResult | null; // full MCP result (incl. structuredContent) — what an MCP App receives
   rounds?: WireRound[]; // STEP 5: present when the call took more than one round (input_required)
+  task?: HubTask; // STEP 6: the call became a task — `text` is then written by the host, not the server
+}
+
+const textOfResult = (result: CallToolResult) =>
+  (result.content ?? [])
+    .filter((c) => c.type === "text")
+    .map((c) => (c as { text: string }).text)
+    .join("\n");
+
+/** Results that came through the raw path still carry the wire-only resultType */
+function liftResult(result: unknown): CallToolResult {
+  const { resultType: _wireOnly, ...rest } = result as CallToolResult & { resultType?: string };
+  return rest as CallToolResult;
 }
 
 /** STEP 4: what we learned about each server's protocol when we connected */
@@ -87,6 +158,7 @@ export interface ServerProtocolInfo {
   serverInfo: { name: string; version: string } | null;
   opening: string[]; // the first JSON-RPC methods we sent on the session's pipe
   sampleRequest: unknown; // our first tools/list request, exactly as sent
+  tasks?: boolean; // STEP 6: the server supports the tasks extension (its calls go through a task session)
 }
 
 const OPENING_LIMIT = 6;
@@ -100,6 +172,12 @@ export class McpHub {
   // Our calls to one server run one at a time, which keeps this simple.
   private active = new Map<string, CallContext>();
   private inFlight = new Map<string, CallContext>(); // `${server}:${jsonrpc id}` → call, to match responses
+  // STEP 6: task sessions (one per tasks-capable server), raw requests in flight, and the tasks we follow
+  private sessions = new Map<string, TaskEnabledSession<CallContext | undefined>>();
+  private rawPending = new Map<string, { request: { method: string; params?: Record<string, unknown> }; resolve: (r: JsonRpcResponse) => void }>();
+  private rawSeq = 0;
+  private tasks = new Map<string, HubTask>();
+  private executions = new Map<string, ToolExecution<unknown, CallContext | undefined>>();
 
   /**
    * STEP 5: how the host asks the user. The chatbot sets this to "send the form to the
@@ -107,14 +185,14 @@ export class McpHub {
    */
   onElicit: (ask: ElicitationAsk) => Promise<ElicitResult> = async () => ({ action: "cancel" });
 
+  /** STEP 6: called whenever a task we follow changes (status, statusMessage, wire log, outcome) */
+  onTask: (task: HubTask) => void = () => {};
+
   async connectAll(configPath: string): Promise<void> {
     const config: Record<string, ServerConfig> = JSON.parse(await readFile(configPath, "utf8"));
 
     for (const [name, cfg] of Object.entries(config)) {
-      const client = new Client(
-        { name: "coffee-chatbot", version: "2.0.0" },
-        { capabilities: CLIENT_CAPABILITIES, versionNegotiation: { mode: "auto" } },
-      );
+      const client = new Client(CLIENT_INFO, { capabilities: CLIENT_CAPABILITIES, versionNegotiation: { mode: "auto" } });
 
       // STEP 5: a server asked the user something. On 2026-07-28 the SDK calls this for each
       // elicitation inside an `input_required` result, then retries the original call itself.
@@ -151,6 +229,13 @@ export class McpHub {
       const sv = client.getServerVersion();
       info.serverInfo = sv ? { name: sv.name, version: sv.version } : null;
       this.protocol.set(name, info);
+
+      // STEP 6: the server advertised the tasks extension in server/discover → use a task session
+      const ext = (client.getServerCapabilities() as { extensions?: Record<string, unknown> } | undefined)?.extensions;
+      if (info.era === "modern" && ext?.[TASKS_EXTENSION] != null) {
+        this.sessions.set(name, this.openTaskSession(name, client, transport, info.protocolVersion!));
+        info.tasks = true;
+      }
 
       for (const tool of tools) {
         if (this.tools.has(tool.name)) {
@@ -213,8 +298,197 @@ export class McpHub {
         }
         if (resultType === "input_required") call.pendingKeys = Object.keys((r.inputRequests as object) ?? {});
       }
+      // STEP 6: a response to one of OUR raw requests — hand it to the task session, not the SDK
+      const raw = m.id != null ? this.rawPending.get(key) : undefined;
+      if (raw && (m.result || m.error)) {
+        this.rawPending.delete(key);
+        const response: JsonRpcResponse = m.error
+          ? { kind: "error", error: m.error as Extract<JsonRpcResponse, { kind: "error" }>["error"] }
+          : { kind: "result", result: m.result as Extract<JsonRpcResponse, { kind: "result" }>["result"] };
+        this.recordTaskWire(server, raw.request, response);
+        raw.resolve(response);
+        return;
+      }
       onmessage?.(message);
     };
+  }
+
+  // ── STEP 6: Tasks ────────────────────────────────────────────────
+
+  /**
+   * A task session from ext-tasks, wired to this server. `rawDispatch` is the "host-owned request
+   * coordinator" the package asks for: it frames nothing itself (the session already added the
+   * protocol version, client info and capabilities + tasks extension to _meta), it just gives the
+   * request an id, writes it to the pipe, and resolves when the matching response comes back.
+   */
+  private openTaskSession(server: string, client: Client, transport: StdioClientTransport, protocolVersion: string) {
+    const rawDispatch = (request: unknown, options?: { signal?: AbortSignal; context?: { requestTimeoutMs?: number } }) =>
+      new Promise<JsonRpcResponse>((resolve, reject) => {
+        const id = `host-${++this.rawSeq}`;
+        const key = `${server}:${id}`;
+        const req = request as { method: string; params?: Record<string, unknown> };
+        const fail = (err: Error) => {
+          if (!this.rawPending.delete(key)) return;
+          clearTimeout(timer);
+          reject(err);
+        };
+        const timer = setTimeout(() => fail(new DispatchError(`${req.method} timed out`, true)), options?.context?.requestTimeoutMs ?? RAW_TIMEOUT_MS);
+        options?.signal?.addEventListener("abort", () => fail(new DispatchError(`${req.method} aborted`, false)), { once: true });
+        this.rawPending.set(key, { request: req, resolve: (r) => (clearTimeout(timer), resolve(r)) });
+        transport.send({ jsonrpc: "2.0", id, ...req } as Parameters<typeof transport.send>[0]).catch((err: Error) => fail(new DispatchError(err.message, true)));
+      });
+
+    return createTaskSessionFromClient<CallContext | undefined>(client, {
+      endpointId: `coffee-chatbot/${server}`,
+      rawDispatch: rawDispatch as never,
+      v2RequestFraming: { protocolVersion, clientInfo: CLIENT_INFO, clientCapabilities: CLIENT_CAPABILITIES },
+      // Every question a server asks through the session lands here: either MRTR input on a
+      // tools/call ("request-retry", like Step 5) or a running task's input_required ("task-update").
+      onInputRequest: (async (request: ApplicationInputRequest, ctx: ResolvedInputExchangeContext<CallContext | undefined>) => {
+        if (request.kind !== "elicitation") throw new Error(`This host can't answer ${request.kind} requests`);
+        const params = request.params as { message?: string; requestedSchema?: unknown; mode?: string };
+        if (params.mode === "url") return { action: "decline" }; // we only declared form mode
+        const task = ctx.taskId ? this.tasks.get(ctx.taskId) : undefined;
+        const call = ctx.applicationContext;
+        const askKey = ctx.inputId ?? call?.pendingKeys.shift() ?? null;
+        const result = await this.onElicit({
+          server,
+          tool: task?.tool ?? call?.tool ?? "?",
+          key: askKey,
+          message: params.message ?? "",
+          requestedSchema: params.requestedSchema,
+          ...(task ? { taskId: task.taskId } : {}),
+        });
+        if (task) {
+          task.wire.push({ dir: "you → host", method: result.action, detail: result.content ? JSON.stringify(result.content) : undefined, count: 1 });
+          this.onTask(task);
+        } else {
+          const last = call?.rounds.at(-1);
+          if (last) last.answered = { key: askKey, action: result.action, content: result.content };
+        }
+        return result;
+      }) as never,
+      onError: (err) => console.error(`⚠ task session (${server}):`, err.message),
+    });
+  }
+
+  /** Keep a compact wire log per task: what we sent, what came back */
+  private recordTaskWire(server: string, request: { method: string; params?: Record<string, unknown> }, response: JsonRpcResponse): void {
+    const result = response.kind === "result" ? (response.result as Record<string, unknown>) : undefined;
+    const error = response.kind === "error" ? response.error : undefined;
+
+    // The tools/call that created a task: start following it
+    if (request.method === "tools/call" && result?.resultType === "task") {
+      const taskId = String(result.taskId);
+      const task: HubTask = {
+        taskId,
+        server,
+        tool: String(request.params?.name ?? "?"),
+        input: request.params?.arguments ?? {},
+        status: result.status as TaskState,
+        statusMessage: result.statusMessage as string | undefined,
+        ttlMs: (result.ttlMs as number | null) ?? null,
+        pollIntervalMs: result.pollIntervalMs as number | undefined,
+        startedAt: Date.now(),
+        steps: result.statusMessage ? [{ message: String(result.statusMessage), at: Date.now() }] : [],
+        wire: [
+          { dir: "host → server", method: "tools/call", detail: String(request.params?.name ?? ""), count: 1 },
+          { dir: "server → host", method: "result", status: "task", detail: `taskId ${taskId.slice(0, 8)}… · ${result.status}`, count: 1 },
+        ],
+        polls: 0,
+      };
+      this.tasks.set(taskId, task);
+      return;
+    }
+
+    const taskId = request.params?.taskId;
+    const task = typeof taskId === "string" ? this.tasks.get(taskId) : undefined;
+    if (!task || !request.method.startsWith("tasks/")) return;
+
+    const status = error ? `error ${error.code}` : request.method === "tasks/get" ? String(result?.status) : "ok";
+    const detail =
+      error?.message ??
+      (result?.status === "input_required"
+        ? `asks ${Object.keys((result.inputRequests as object) ?? {}).map((k) => `“${k}”`).join(", ")}`
+        : request.method === "tasks/update"
+          ? Object.keys((request.params?.inputResponses as object) ?? {}).join(", ")
+          : (result?.statusMessage as string | undefined));
+    if (request.method === "tasks/get") task.polls++;
+
+    const last = task.wire.at(-1);
+    if (request.method === "tasks/get" && last?.method === "tasks/get" && last.status === status && last.detail === detail) {
+      last.count++; // same answer as the previous poll: collapse
+    } else {
+      task.wire.push({ dir: "host → server", method: request.method, status, detail, count: 1 });
+    }
+    this.onTask(task);
+  }
+
+  /** What the task session told us: status changes, then the outcome */
+  private applyView(task: HubTask, view: TaskView): void {
+    // A terminal status is applied by drive(), together with the result, so "done" always comes with its outcome
+    if (!TERMINAL.includes(view.status)) task.status = view.status;
+    task.ttlMs = view.retentionMs;
+    task.pollIntervalMs = view.suggestedPollIntervalMs;
+    if (view.statusMessage && view.statusMessage !== task.statusMessage) {
+      task.statusMessage = view.statusMessage;
+      task.steps.push({ message: view.statusMessage, at: Date.now() });
+    }
+    this.onTask(task);
+  }
+
+  /** Follow a task in the background until it ends. The session polls; we just listen. */
+  private drive(task: HubTask, execution: ToolExecution<unknown, CallContext | undefined>): void {
+    this.executions.set(task.taskId, execution);
+    void execution
+      .settle({ onEvent: (ev) => (ev.type === "task" ? this.applyView(task, ev.task) : undefined) })
+      .then(({ outcome }) => {
+        task.status = outcome.status;
+        if (outcome.status === "completed") {
+          task.result = liftResult(outcome.result);
+          task.resultText = textOfResult(task.result);
+        }
+        if (outcome.status === "failed") task.error = outcome.error.message;
+      })
+      .catch((err: Error) => {
+        // Lost track of it (server gone, task expired…) — show that rather than "working" forever
+        task.status = "failed";
+        task.error = err.message;
+      })
+      .finally(() => {
+        task.endedAt = Date.now();
+        this.executions.delete(task.taskId);
+        this.onTask(task);
+      });
+  }
+
+  /** What Claude is told when a call becomes a task — there's no server text for this, the host writes it */
+  private describeTaskForModel(task: HubTask): string {
+    return (
+      `This started a background task (id ${task.taskId}). Current status: ${task.status}` +
+      `${task.statusMessage ? ` — “${task.statusMessage}”` : ""}. ` +
+      `The customer can watch its progress live in the chat, and cancel it there. ` +
+      `Don't call tools to check on it: you'll get a <task_update> with the outcome when it ends.`
+    );
+  }
+
+  /** STEP 6: ask the server to stop a task (tasks/cancel). Cooperative: the outcome arrives via onTask. */
+  async cancelTask(taskId: string): Promise<boolean> {
+    const execution = this.executions.get(taskId);
+    const task = this.tasks.get(taskId);
+    if (!execution || !task) return false;
+    await execution.cancel();
+    return true;
+  }
+
+  listTasks(): HubTask[] {
+    return [...this.tasks.values()];
+  }
+
+  /** New chat: stop everything that's still running and forget the rest */
+  async resetTasks(): Promise<void> {
+    await Promise.all([...this.executions.keys()].map((id) => this.cancelTask(id).catch(() => false)));
+    this.tasks.clear();
   }
 
   listTools(): HubTool[] {
@@ -266,23 +540,34 @@ export class McpHub {
     // STEP 5: mark this call active, so the elicitation handler and the wire taps
     // know which tool call (and which round) they belong to.
     const call: CallContext = { server: owner.server, tool: name, rounds: [], pendingKeys: [] };
-    // A generous timeout: between rounds we may be waiting on a human filling in a form.
-    // (Each round is its own request on the wire, so nothing is held open on the server meanwhile.)
+    const rounds = () => (call.rounds.length > 1 ? { rounds: call.rounds } : {});
     this.active.set(owner.server, call);
     let result: CallToolResult;
     try {
-      result = (await this.clients.get(owner.server)!.callTool({ name, arguments: args }, { timeout: 10 * 60_000 })) as CallToolResult;
+      const session = this.sessions.get(owner.server);
+      if (session) {
+        // STEP 6: through the task session. It handles MRTR rounds itself (our onInputRequest).
+        // Each round is its own request, so the per-request timeout doesn't count time spent on a form.
+        const execution = await session.callTool(name, args as never, { applicationContext: call, requestTimeoutMs: RAW_TIMEOUT_MS });
+        if (execution.kind === "task") {
+          const task = this.tasks.get(execution.handle.taskId)!;
+          this.drive(task, execution);
+          return { text: this.describeTaskForModel(task), isError: false, raw: null, task, ...rounds() };
+        }
+        result = liftResult(resultFromTaskOutcome(await execution.result()));
+      } else {
+        // A generous timeout: between rounds we may be waiting on a human filling in a form.
+        // (Each round is its own request on the wire, so nothing is held open on the server meanwhile.)
+        result = (await this.clients.get(owner.server)!.callTool({ name, arguments: args }, { timeout: 10 * 60_000 })) as CallToolResult;
+      }
     } finally {
       if (this.active.get(owner.server) === call) this.active.delete(owner.server);
     }
-    const text = (result.content ?? [])
-      .filter((c) => c.type === "text")
-      .map((c) => (c as { text: string }).text)
-      .join("\n");
-    return { text, isError: Boolean(result.isError), raw: result, ...(call.rounds.length > 1 ? { rounds: call.rounds } : {}) };
+    return { text: textOfResult(result), isError: Boolean(result.isError), raw: result, ...rounds() };
   }
 
   async closeAll(): Promise<void> {
+    await Promise.all([...this.sessions.values()].map((s) => s.close().catch(() => {})));
     await Promise.all([...this.clients.values()].map((c) => c.close()));
   }
 }

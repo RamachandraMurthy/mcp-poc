@@ -13,6 +13,8 @@ npm run demo:v1      # scripted host: calls the v1 tools and prints results
 npm run inspect:v2   # open a server in MCP Inspector (debug tool); also inspect:v1
 npm run check:ui     # build the MCP App HTML and check it's self-contained
 npm run check:protocol  # connect to v1 (2025 era) and v2 (2026-07-28) and print what each negotiated
+npm run check:elicitation  # elicitation flows with a scripted user
+npm run check:tasks     # tasks: a mid-task question, a cancel, and the spec's error codes
 ```
 
 Open http://localhost:3000/help.html for the feature guide.
@@ -26,7 +28,8 @@ MCP servers the chatbot connects to are listed in `mcp-servers.json` (v2) / `mcp
 |---|---|
 | `src/menu.ts` | Shared menu data, pricing and order state (used by every version) |
 | `src/server-v1.ts` | Step 1 — plain MCP server, text-only results (stays on SDK 1.x = the "legacy era" example) |
-| `src/server-v2.ts` | Steps 2–4 — same server as an MCP App, on SDK v2 / spec 2026-07-28 |
+| `src/server-v2.ts` | Steps 2–6 — same server as an MCP App, on SDK v2 / spec 2026-07-28, with elicitation and tasks |
+| `src/tasks.ts` | Step 6 — a small server-side runtime for the Tasks extension (store, `tasks/get·update·cancel`, TTL) |
 | `src/ui/menu.html` | The MCP App's markup + styles (card grid) |
 | `src/ui/menu-app.ts` | The MCP App's logic — runs in the iframe, talks to the host via `App` |
 | `src/ui/build.ts` | Bundles `menu-app.ts` + SDK into one self-contained HTML document |
@@ -39,6 +42,7 @@ MCP servers the chatbot connects to are listed in `mcp-servers.json` (v2) / `mcp
 | `src/chatbot/public/app.js` | Browser logic: chat, feature menu, Markdown, inspector, and mounting MCP Apps in iframes |
 | `src/chatbot/public/help.html` (+ `.css`, `.js`) | The feature guide: protocol, MCP Apps, Elicitation, Tasks, Skills |
 | `scripts/check-protocol.ts` | Connects to v1 and v2 and prints the era / opening / first request for each |
+| `scripts/check-elicitation.ts` / `check-tasks.ts` | Scripted runs of the Elicitation and Tasks flows, no browser needed |
 | `mcp-servers.json` / `mcp-servers.v1.json` | Which MCP servers the chatbot connects to |
 
 ## Notes
@@ -149,8 +153,44 @@ How it flows on 2026-07-28 (a **multi round-trip request**):
 - See it: the **Elicitation** lesson in the chat; **Under the hood** → the call's "2 rounds" badge;
   `npm run check:elicitation` runs both flows with a scripted user.
 
+### Step 6 — Tasks: work that outlives the request
+A tool call can come back as a **task** instead of a result. Claude's turn ends right away; the host keeps
+following the task, the user watches it live, and the outcome reaches Claude later.
+
+| Tool | Becomes a task… | Along the way |
+|---|---|---|
+| `checkout` | after the confirmation form (still asked first, within the call) | brews drink by drink; an **oat-milk** drink pauses the task to ask what to use instead (we're out!) |
+| `place_catering_order` (new) | always — 10–120 cups | brews in batches of six; good for trying **Cancel** |
+
+The wire (extension `io.modelcontextprotocol/tasks`, 2026-07-28 generation):
+1. Host → `tools/call` with the extension in the request's `_meta` capabilities →
+   server answers `resultType: "task"` + `taskId`, `status`, `statusMessage`, `ttlMs`, `pollIntervalMs`.
+2. Host polls `tasks/get` → `working` … `input_required` (+ `inputRequests`, MRTR-shaped) … `completed` (+ the original `result`).
+3. Questions are answered with `tasks/update { inputResponses }`; the user's Cancel sends `tasks/cancel`.
+
+- **Server** (`src/tasks.ts`): not in the core SDK, but it lets a tool return its own `resultType`, and custom methods go in
+  via `server.server.setRequestHandler("tasks/get", { params }, …)`. `tasks.start(msg, work)` returns the task at once;
+  `work` gets `progress()`, `ask()`, `sleep()` and an `AbortSignal`. Advertised with `capabilities: { extensions: { [TASKS]: {} } }`.
+- **Host** (`mcp-hub.ts`): `@modelcontextprotocol/ext-tasks` 0.2 — `createTaskSessionFromClient(client, { rawDispatch,
+  v2RequestFraming, onInputRequest })`. `callTool()` returns `kind: "immediate"` or `"task"`; `execution.settle({ onEvent })`
+  follows a task; `execution.cancel()` cancels. All of a tasks-capable server's calls go through the session; MRTR
+  questions (Step 5) arrive at the same `onInputRequest`.
+- **Claude** gets no text from a task, so the host writes it ("This started a background task…"). When the task ends,
+  its outcome is prepended to the next user message as `<task_update>` (the pill above the composer says so).
+- Spec rules the check script verifies: −32021 for `tasks/get` without the extension, −32602 for an unknown task;
+  `failed` only for JSON-RPC errors (a tool error is `completed` + `isError`); taskIds are 128-bit random (bearer tokens).
+- Gotchas we hit:
+  - the core client SDK **rejects** `resultType: "task"` ("Unsupported result type"), hence ext-tasks' `rawDispatch`:
+    the hub writes those requests onto the stdio transport itself and takes the responses before the SDK sees them;
+  - the server SDK lifts `inputResponses` out of **every** request's params (it's the MRTR field), so `tasks/update`
+    must read `ctx.mcpReq.inputResponses`;
+  - a completed task's `result` needs its own `resultType: "complete"`, or ext-tasks rejects it;
+  - McpServer adds `content: []` to the task result (harmless); ext-tasks reports "completed" just before the outcome
+    with the result is ready, so the hub waits for `settle()` before calling a task done.
+- See it: the **Tasks** lesson; **Under the hood** → the call's `task` badge and its live wire log;
+  `npm run check:tasks`.
+
 ### Feature menu + guide
-- The top bar has one "lesson" per feature: **MCP Apps** (live), **Elicitation** (Step 5), **Tasks** (Step 6),
-  **Skills** (Step 7). Each has a how-it-works strip and prompts to try. Deep links work: `/#tasks`.
+- The top bar has one "lesson" per feature: **MCP Apps**, **Elicitation**, **Tasks** (all live), **Skills** (Step 7). Each has a how-it-works strip and prompts to try. Deep links work: `/#tasks`.
 - `/help.html` is the feature guide: what changed since launch, each feature's wire flow, SDK snippets,
   where to use it on your own data servers, and links for further reading.

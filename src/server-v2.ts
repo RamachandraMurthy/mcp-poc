@@ -31,6 +31,15 @@
 //   • add_to_order — asks "which milk?" when a milk drink is ordered without one
 //   • checkout     — NEW tool: asks for a name for the cup, a pickup time and a final confirmation
 //   If the host didn't declare the elicitation capability, both fall back to plain text for Claude.
+//
+// STEP 6 — Tasks: long-running work that outlives the request (see tasks.ts for the runtime).
+//   A tool returns `{ resultType: "task", taskId, … }` straight away and keeps working in the
+//   background; the host polls tasks/get, answers questions with tasks/update, and can tasks/cancel.
+//   • checkout             — after the confirmation form, the order is brewed as a task, drink by drink.
+//                            Mid-brew it can ask the customer something: we've run out of oat milk!
+//   • place_catering_order — NEW: a big batch that takes a while; a good one to cancel midway
+//   Only hosts that declared io.modelcontextprotocol/tasks on the request get a task. Others get the
+//   old immediate result from checkout, and an explanation from place_catering_order.
 
 import { randomBytes, randomInt } from "node:crypto";
 import {
@@ -54,13 +63,17 @@ import {
   SHOT_PRICE,
   findItem,
   takesMilk,
+  priceFor,
   addToOrder,
   getOrder,
   clearOrder,
   describeLine,
   type Milk,
+  type OrderLine,
+  type Size,
 } from "./menu.js";
 import { buildMenuAppHtml } from "./ui/build.js";
+import { TaskStore, clientSupportsTasks, type TaskWork } from "./tasks.js";
 
 const MENU_UI_URI = "ui://coffee-shop/menu.html";
 
@@ -144,11 +157,135 @@ interface CheckoutState {
 }
 const stateCodec = createRequestStateCodec<CheckoutState>({ key: randomBytes(32), ttlSeconds: 600 });
 
+// ── STEP 6: the background work ────────────────────────────────
+// One store for the whole process: serveStdio may build more than one server instance from the
+// factory, and tasks/get must find a task whichever instance created it.
+const tasks = new TaskStore({ ttlMs: 30 * 60_000, pollIntervalMs: 1000 });
+
+const sizeLabel = (l: OrderLine) => (l.size ? `${l.size[0].toUpperCase()}${l.size.slice(1)} ${l.name}` : l.name);
+
+/** What happens at the bar for one drink, before the milk */
+function firstStep(l: OrderLine): string {
+  switch (l.itemId) {
+    case "chai":
+      return `Brewing spiced chai for your ${sizeLabel(l)}`;
+    case "matcha":
+      return `Whisking matcha for your ${sizeLabel(l)}`;
+    case "cold-brew":
+      return `Pouring your ${sizeLabel(l)} over ice`;
+    default: {
+      const shots = 1 + (l.extraShots ?? 0);
+      return `Pulling ${shots === 1 ? "a shot" : `${shots} shots`} for your ${sizeLabel(l)}`;
+    }
+  }
+}
+
+// We're out of oat milk today: any oat drink makes the task stop and ask
+const OAT_SWAP: Milk[] = ["almond", "whole", "skim"];
+const oatSwapForm = (l: OrderLine) => ({
+  type: "object" as const,
+  properties: {
+    swap: {
+      type: "string" as const,
+      title: "Instead of oat milk",
+      oneOf: [
+        ...OAT_SWAP.map((m) => {
+          const diff = MILK_UPCHARGE[m] - MILK_UPCHARGE.oat;
+          return { const: m, title: `${MILK_TITLES[m]}${diff < 0 ? ` (refund ${money(-diff)})` : " (same price)"}` };
+        }),
+        { const: "skip", title: `Leave it out (refund ${money(l.price)})` },
+      ],
+      default: "almond",
+    },
+  },
+  required: ["swap"],
+});
+const OatSwapAnswer = z.object({ swap: z.enum(["almond", "whole", "skim", "skip"]) });
+
+interface PlacedOrder {
+  orderNo: string;
+  name: string;
+  pickup: string;
+  total: number;
+  lines: OrderLine[];
+}
+
+/** Brew an order, one drink at a time. Runs inside a task: progress() is what the host shows. */
+async function brewOrder(t: TaskWork, placed: PlacedOrder) {
+  const made: OrderLine[] = [];
+  const changes: string[] = [];
+  let refund = 0;
+  await t.sleep(1200); // "Order placed" stays up for a moment
+
+  for (const [i, original] of placed.lines.entries()) {
+    const line = { ...original };
+    const item = findItem(line.itemId);
+    if (!item?.customizable) {
+      t.progress(`Warming your ${line.name}`);
+      await t.sleep(2000);
+      made.push(line);
+      continue;
+    }
+    t.progress(firstStep(line));
+    await t.sleep(2200);
+
+    if (line.milk === "oat") {
+      // Pause the task and ask the customer. Only this task waits; the chat carries on.
+      const answer = await t.ask(`oat-swap-${i + 1}`, {
+        message: `Sorry, we just ran out of oat milk! What should we use in your ${sizeLabel(line)}?`,
+        requestedSchema: oatSwapForm(line),
+      });
+      const choice = answer.action === "accept" ? OatSwapAnswer.safeParse(answer.content).data?.swap : undefined;
+      if (!choice || choice === "skip") {
+        refund += line.price;
+        changes.push(`left out the ${sizeLabel(line)} (${choice ? "customer's choice" : "no answer"}), refunded ${money(line.price)}`);
+        continue;
+      }
+      const newPrice = priceFor(item, line.size as Size, choice, line.extraShots);
+      if (newPrice < line.price) refund += line.price - newPrice;
+      changes.push(`${sizeLabel(line)}: oat → ${choice} milk${newPrice < line.price ? `, refunded ${money(line.price - newPrice)}` : ""}`);
+      Object.assign(line, { milk: choice, price: newPrice });
+    }
+
+    if (line.milk && line.milk !== "none" && line.itemId !== "cold-brew") {
+      t.progress(`Steaming ${line.milk} milk for your ${sizeLabel(line)}`);
+      await t.sleep(2000);
+    }
+    made.push(line);
+  }
+
+  t.progress(`Calling out "${placed.name}" at the counter`);
+  await t.sleep(900);
+
+  refund = Math.round(refund * 100) / 100;
+  const paid = Math.round((placed.total - refund) * 100) / 100;
+  const ready = { ...placed, lines: made, changes, refund, paid };
+  const list = made.map((l) => `• ${describeLine(l)}`).join("\n");
+  return {
+    content: [
+      {
+        type: "text" as const,
+        text:
+          (made.length
+            ? `Order ${placed.orderNo} for ${placed.name} is ready at the counter (pickup: ${placed.pickup.toLowerCase()}).\n${list}`
+            : `Order ${placed.orderNo}: nothing left to make.`) +
+          (changes.length ? `\nChanges: ${changes.join("; ")}.` : "") +
+          `\nCharged ${money(paid)}${refund ? ` (refunded ${money(refund)})` : ""}.`,
+      },
+    ],
+    structuredContent: { ready },
+  };
+}
+
 function buildServer(): McpServer {
   const server = new McpServer(
-    { name: "coffee-shop-v2", version: "2.2.0" },
-    { requestState: { verify: stateCodec.verify } }, // STEP 5: reject tampered/expired requestState
+    { name: "coffee-shop-v2", version: "2.3.0" },
+    {
+      requestState: { verify: stateCodec.verify }, // STEP 5: reject tampered/expired requestState
+      capabilities: TaskStore.capability, // STEP 6: advertise the tasks extension in server/discover
+    },
   );
+  tasks.attach(server); // STEP 6: tasks/get, tasks/update, tasks/cancel
 
   // ── The UI resource ─────────────────────────────────────────────
   // A ui:// resource whose content is a single, self-contained HTML document.
@@ -274,7 +411,8 @@ function buildServer(): McpServer {
       title: "Checkout",
       description:
         "Place the current order. The shop asks the customer directly for a name for the cup, a pickup time and a final " +
-        "confirmation — don't ask for these yourself, just call this tool when they're ready.",
+        "confirmation — don't ask for these yourself, just call this tool when they're ready. " +
+        "The order is then made in the background, and the customer can watch it.",
       inputSchema: z.object({}),
     },
     async (_args, ctx) => {
@@ -325,9 +463,15 @@ function buildServer(): McpServer {
       }
 
       const orderNo = `MB-${randomInt(1000, 9999)}`;
-      const placed = { orderNo, name: details.name, pickup: PICKUP_TITLES[details.pickup], total: order.total, lines: order.lines };
+      const placed: PlacedOrder = { orderNo, name: details.name, pickup: PICKUP_TITLES[details.pickup], total: order.total, lines: order.lines };
       clearOrder();
       console.error(`☕ checkout → placed ${orderNo} for ${details.name}`);
+
+      // STEP 6: the form was answered within the call (the spec says to resolve MRTR input BEFORE
+      // creating a task). The slow part, making the drinks, becomes a task if the host can follow one.
+      if (clientSupportsTasks(ctx)) {
+        return tasks.start(`Order ${orderNo} placed — starting on it`, (t) => brewOrder(t, placed));
+      }
       return {
         content: [
           {
@@ -337,6 +481,53 @@ function buildServer(): McpServer {
         ],
         structuredContent: { placed },
       };
+    },
+  );
+
+  // ── Tool 6 (STEP 6): place_catering_order — a long job that's always a task ──
+  server.registerTool(
+    "place_catering_order",
+    {
+      title: "Catering Order",
+      description:
+        "Place a large catering order: one drink, 10 to 120 cups, for an office or an event. It's separate from the " +
+        "customer's own order. It takes a while, so it runs in the background; the customer sees progress live and can cancel it.",
+      inputSchema: z.object({
+        item_id: z.string().describe(`The drink's menu item id: ${MENU.filter((m) => m.category !== "pastry").map((m) => m.id).join(", ")}`),
+        quantity: z.number().int().min(10).max(120).describe("How many cups"),
+        size: z.enum(["small", "medium", "large"]).optional(),
+      }),
+    },
+    async ({ item_id, quantity, size }, ctx) => {
+      const item = findItem(item_id);
+      if (!item || item.category === "pastry") {
+        return { isError: true, content: [{ type: "text", text: `Catering is drinks only; '${item_id}' isn't one.` }] };
+      }
+      // Without the tasks extension we can't do this one at all: it takes far too long for one request.
+      // (The spec's answer is JSON-RPC error -32021; McpServer turns errors thrown by a tool into isError.)
+      if (!clientSupportsTasks(ctx)) {
+        return { isError: true, content: [{ type: "text", text: "Catering orders run as background tasks, and this host doesn't support MCP Tasks." }] };
+      }
+      const orderNo = `CT-${randomInt(1000, 9999)}`;
+      const unit = priceFor(item, size);
+      const total = Math.round(unit * quantity * 100) / 100;
+      const label = `${size ? `${size} ` : ""}${item.name}`;
+      console.error(`☕ place_catering_order → ${orderNo}: ${quantity} × ${label}`);
+
+      return tasks.start(`Catering ${orderNo}: ${quantity} × ${label} — warming up the urns`, async (t) => {
+        const BATCH = 6;
+        await t.sleep(1500);
+        for (let done = 0; done < quantity; done += BATCH) {
+          t.progress(`Brewing cups ${done + 1}–${Math.min(done + BATCH, quantity)} of ${quantity}`);
+          await t.sleep(2500);
+        }
+        t.progress(`Packing ${quantity} cups into carriers`);
+        await t.sleep(2000);
+        return {
+          content: [{ type: "text", text: `Catering order ${orderNo} is packed and ready: ${quantity} × ${label}, ${money(total)} (${money(unit)} a cup).` }],
+          structuredContent: { catering: { orderNo, item: item.id, size: size ?? "small", quantity, unit, total } },
+        };
+      });
     },
   );
 

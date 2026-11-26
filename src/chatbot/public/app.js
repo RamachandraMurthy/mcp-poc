@@ -37,6 +37,8 @@ const ICONS = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   retry: '<path d="M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.2L3 16M3 21v-5h5"/>',
+  clock: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
 };
 const icon = (name, cls = "") => {
   const span = document.createElement("span");
@@ -150,7 +152,7 @@ const FEATURES = [
     ],
     suggestions: [
       { icon: "🥛", title: "Add a latte", sub: "No milk given, so the server asks you", prompt: "Add a latte to my order" },
-      { icon: "🧾", title: "Mocha, then check out", sub: "Checkout asks for a name, pickup time and confirmation", prompt: "Add a large mocha with oat milk, then check me out" },
+      { icon: "🧾", title: "Mocha, then check out", sub: "Checkout asks for a name, pickup time and confirmation", prompt: "Add a large mocha with almond milk, then check me out" },
       { icon: "☕", title: "Large oat latte, extra shot", sub: "Nothing missing, so no question is asked", prompt: "I'd like a large oat latte with an extra shot" },
       { icon: "✋", title: "Chai, then try declining", sub: "Press Decline at checkout and see what Claude does", prompt: "Add a chai latte and check out" },
     ],
@@ -158,18 +160,20 @@ const FEATURES = [
   {
     id: "tasks",
     label: "Tasks",
-    status: "planned",
+    status: "live",
     title: "Tasks",
     tagline:
-      "Long-running work without blocking the chat. A tool call returns a task handle; the host polls it as it moves from working to completed — and it can pause to ask for input along the way.",
+      "Long-running work without blocking the chat. The tool call returns a task right away; the host follows it as it works — and the task can pause to ask you something, or be cancelled.",
     flow: [
-      ["The tool call returns a task", "taskId + pollIntervalMs"],
-      ["The host polls tasks/get", "working → completed"],
-      ["The result arrives", "…or input_required, failed, cancelled"],
+      ["The tool call returns a task", "resultType: task + a taskId"],
+      ["The host polls tasks/get", "working ⇄ input_required"],
+      ["The result arrives later", "Claude hears with your next message"],
     ],
     suggestions: [
-      { icon: "☕", title: "Place the order & watch it brew", sub: "Queued → brewing → ready" },
-      { icon: "📦", title: "Big catering order", sub: "A slow job you can cancel midway" },
+      { icon: "☕", title: "Latte + croissant, check out", sub: "After the form, watch your order being made", prompt: "Add a medium latte with whole milk and a croissant, then check me out" },
+      { icon: "🥛", title: "Oat latte, then check out", sub: "We run out of oat milk midway: the task asks you", prompt: "I'd like a large oat latte. Check me out please." },
+      { icon: "📦", title: "48 cold brews for the office", sub: "A long catering task: try cancelling it", prompt: "Place a catering order of 48 cold brews for our office" },
+      { icon: "💬", title: "Keep chatting while it runs", sub: "Tasks don't block the conversation", prompt: "Order 60 lattes as catering for our event, and while that runs, tell me what's in a matcha latte" },
     ],
   },
   {
@@ -331,7 +335,7 @@ function renderServers(servers, tools, protocols) {
         h("div", { class: "server-head" },
           h("div", { class: "server-name" }, h("span", { class: "dot" }), name,
             proto?.serverInfo && h("span", { class: "server-ver", text: `${proto.serverInfo.name} ${proto.serverInfo.version}` })),
-          h("div", { class: "server-meta", text: `stdio · ${plural(own.length, "tool")}${own.some((t) => t.ui) ? " · MCP Apps" : ""}` }),
+          h("div", { class: "server-meta", text: `stdio · ${plural(own.length, "tool")}${own.some((t) => t.ui) ? " · MCP Apps" : ""}${proto?.tasks ? " · Tasks" : ""}` }),
           protocolBlock(proto),
         ),
         own.map((t) => {
@@ -404,6 +408,7 @@ function activityGroup(calls) {
           icon(c.isError ? "alert" : "check", "state"),
           h("code", { text: c.name }),
           c.rounds && h("span", { class: "ui-badge ask", title: "This call paused to ask you a question (input_required)" }, icon("ask"), "asked you"),
+          c.task && h("span", { class: "ui-badge task", title: "This call returned a task that keeps running in the background" }, icon("clock"), "task"),
           h("span", { class: "args", text: summarizeArgs(c.input) }),
           h("span", { class: "ms", text: fmtMs(c.ms) }),
         ),
@@ -419,6 +424,7 @@ function renderEvents(body, events) {
   const flush = () => {
     if (pending.length) body.append(activityGroup(pending));
     for (const call of pending) if (call.ui && call.mcpResult) body.append(mountApp(call));
+    for (const call of pending) if (call.task) body.append(taskCard(call.task)); // Step 6
     pending = [];
   };
   for (const ev of events) {
@@ -531,7 +537,9 @@ function elicitationCard(ev) {
     h("header", { class: "ask-head" },
       icon("ask"),
       h("span", {}, h("b", { text: ev.server }), " is asking you"),
-      h("code", { class: "ask-via", title: "The tool that asked, and the MCP request it used", text: `${ev.tool} · elicitation/create` }),
+      ev.taskId
+        ? h("code", { class: "ask-via", title: "A running task asked (input_required in tasks/get); the answer goes back in tasks/update", text: `${ev.tool} task · input_required` })
+        : h("code", { class: "ask-via", title: "The tool that asked, and the MCP request it used", text: `${ev.tool} · elicitation/create` }),
       status,
       h("button", { type: "button", class: "ask-x", title: "Close without answering (cancel)", "aria-label": "Close without answering", onclick: () => answer("cancel") }, icon("close")),
     ),
@@ -606,7 +614,12 @@ function elicitationCard(ev) {
 function showElicitation(ev) {
   if (askCards.has(ev.id)) return; // already showing (e.g. the event stream reconnected)
   const card = elicitationCard(ev);
-  if (activeTurn) {
+  if (ev.taskId) {
+    // Step 6: a running task is asking — show the question inside its card (or as soon as the card exists)
+    const slot = taskSlots.get(ev.taskId);
+    if (slot) slot.append(card);
+    else pendingTaskAsks.set(ev.taskId, [...(pendingTaskAsks.get(ev.taskId) ?? []), card]);
+  } else if (activeTurn) {
     activeTurn.body.insertBefore(card, activeTurn.dots.isConnected ? activeTurn.dots : null);
   } else {
     // Asked during an app's own tool call (no chat turn running): attach to the latest reply
@@ -624,7 +637,176 @@ function listenForServerEvents() {
     try { ev = JSON.parse(e.data); } catch { return; }
     if (ev.type === "elicitation") showElicitation(ev);
     if (ev.type === "elicitation_closed" && ev.reason !== "answered") askCards.get(ev.id)?.settle(ev.reason === "timeout" ? "timeout" : "reset");
+    if (ev.type === "task") onTaskEvent(ev.task); // Step 6
+    if (ev.type === "task_queued_for_claude") {
+      tasksQueuedForClaude = new Set(ev.taskIds);
+      for (const id of ev.taskIds) tasksEverQueued.add(id);
+      for (const id of new Set([...taskState.keys()])) for (const fn of taskViews.get(id) ?? []) fn(taskState.get(id));
+      renderContextPill();
+    }
   };
+}
+
+// ── Tasks (Step 6): work that keeps going after the tool call returns ──
+//
+// The tool call came back as a TASK. Claude has already moved on; our backend follows the task
+// (ext-tasks polls tasks/get) and pushes every change here over the same event stream. A card
+// shows the steps as they happen, any question the task asks, a Cancel button, and the outcome.
+
+const taskState = new Map(); // taskId → the latest HubTask from the backend
+const taskViews = new Map(); // taskId → Set of update(task) functions (the chat card + the inspector)
+const taskSlots = new Map(); // taskId → where that task's questions go
+const pendingTaskAsks = new Map(); // taskId → question cards that arrived before the task card
+let tasksQueuedForClaude = new Set(); // ended tasks Claude will hear about with the next message
+const tasksEverQueued = new Set();
+
+const TASK_STATUS = {
+  working: { label: "Working", cls: "working" },
+  input_required: { label: "Needs you", cls: "input" },
+  completed: { label: "Done", cls: "done" },
+  cancelled: { label: "Cancelled", cls: "cancelled" },
+  failed: { label: "Failed", cls: "failed" },
+};
+const fmtClock = (ms) => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+const shortId = (id) => `${id.slice(0, 6)}…${id.slice(-3)}`;
+
+function onTaskEvent(task) {
+  taskState.set(task.taskId, task);
+  for (const fn of taskViews.get(task.taskId) ?? []) fn(task);
+}
+
+function watchTask(taskId, fn) {
+  if (!taskViews.has(taskId)) taskViews.set(taskId, new Set());
+  taskViews.get(taskId).add(fn);
+  fn(taskState.get(taskId)); // render what we know now
+}
+
+// One ticking clock for every live card
+setInterval(() => {
+  for (const el of document.querySelectorAll(".task-card:not(.ended) .task-clock")) {
+    const t = taskState.get(el.closest(".task-card").dataset.task);
+    if (t) el.textContent = fmtClock(Date.now() - t.startedAt);
+  }
+}, 1000);
+
+function taskCard(initial) {
+  const id = initial.taskId;
+  const title = toolsByName.get(initial.tool)?.title ?? initial.tool;
+  const chip = h("span", { class: "task-chip" });
+  const clock = h("span", { class: "task-clock", title: "Time since the task started" });
+  const steps = h("ol", { class: "task-steps", "aria-label": "Progress" });
+  const slot = h("div", { class: "task-slot" });
+  const outcome = h("div", { class: "task-outcome", hidden: true });
+  const meta = h("span", { class: "task-meta" });
+  const cancelBtn = h("button", { type: "button", class: "btn task-cancel", onclick: cancel }, icon("stop"), h("span", { text: "Cancel task" }));
+  const card = h("section", { class: "task-card", "data-task": id, "aria-label": `${title} task` },
+    h("header", { class: "task-head" },
+      icon("clock"),
+      h("span", { class: "task-title" }, h("b", { text: title }), h("span", { class: "task-sub", text: " · background task" })),
+      h("span", { class: "task-state" }, chip, clock),
+    ),
+    steps,
+    slot,
+    outcome,
+    h("footer", { class: "task-foot" }, meta, cancelBtn),
+  );
+
+  let expanded = false; // long step lists start folded
+  taskSlots.set(id, slot);
+  for (const ask of pendingTaskAsks.get(id) ?? []) slot.append(ask);
+  pendingTaskAsks.delete(id);
+
+  async function cancel() {
+    cancelBtn.disabled = true;
+    cancelBtn.lastChild.textContent = "Cancelling…";
+    try {
+      const r = await fetch(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `HTTP ${r.status}`);
+    } catch (err) {
+      cancelBtn.disabled = false;
+      cancelBtn.lastChild.textContent = "Cancel task";
+      meta.textContent = `Couldn't cancel: ${err.message}`;
+    }
+  }
+
+  function update(task = initial) {
+    const ended = task.endedAt != null;
+    const status = TASK_STATUS[task.status] ?? { label: task.status, cls: "" };
+    card.className = `task-card is-${status.cls}${ended ? " ended" : ""}`;
+    chip.textContent = status.label;
+    clock.textContent = fmtClock((task.endedAt ?? Date.now()) - task.startedAt);
+
+    // One line per distinct statusMessage; the latest is "now" while the task runs.
+    // Long jobs fold their middle steps away (first step + "N earlier steps" + the last few).
+    const FOLD_AFTER = 6, KEEP_LAST = 3;
+    const folded = !expanded && task.steps.length > FOLD_AFTER;
+    const hiddenCount = folded ? task.steps.length - 1 - KEEP_LAST : 0;
+    steps.replaceChildren(
+      ...task.steps.flatMap((s, i) => {
+        if (folded && i >= 1 && i < 1 + hiddenCount) {
+          return i === 1
+            ? [h("li", { class: "fold" }, h("button", { type: "button", class: "step-more", onclick: () => ((expanded = true), update(taskState.get(id) ?? task)) }, `+ ${plural(hiddenCount, "earlier step")}`))]
+            : [];
+        }
+        const last = i === task.steps.length - 1;
+        const state = !last || task.status === "completed" ? "done" : ended ? "stopped" : task.status === "input_required" ? "waiting" : "now";
+        return h("li", { class: state },
+          state === "now" || state === "waiting" ? h("span", { class: "step-dot", "aria-hidden": "true" }) : icon(state === "done" ? "check" : "alert", "step-ic"),
+          h("span", { class: "step-msg", text: s.message }),
+          h("span", { class: "step-at", text: fmtClock(s.at - task.startedAt) }),
+        );
+      }),
+    );
+
+    if (ended) {
+      outcome.hidden = false;
+      // (the "ended" event arrives just before the "queued for Claude" one, so not-yet-queued reads as "will hear")
+      const told = tasksQueuedForClaude.has(id) || !tasksEverQueued.has(id)
+        ? "Claude will hear about this with your next message."
+        : "Claude was told with your next message.";
+      outcome.replaceChildren(
+        task.status === "completed"
+          ? h("div", { class: "task-result" }, icon("check", "state"), renderMarkdown(task.resultText ?? "Done."))
+          : h("div", { class: "task-result muted" }, icon("alert", "state"),
+              h("span", { text: task.status === "cancelled" ? "Cancelled. The server stopped the work (tasks/cancel)." : `The task failed: ${task.error ?? "unknown error"}` })),
+        h("p", { class: "task-told" }, icon("cup"), told),
+      );
+    }
+    cancelBtn.hidden = ended;
+    meta.replaceChildren(
+      h("code", { title: `taskId ${id} — random and unguessable: it works like a bearer token`, text: `task ${shortId(id)}` }),
+      h("span", { text: ` · polled ${plural(task.polls, "time")}${task.pollIntervalMs ? `, every ${fmtMs(task.pollIntervalMs)}` : ""}` }),
+    );
+  }
+
+  watchTask(id, update);
+  return card;
+}
+
+/** Inspector: a task's wire log — live, because the task outlives the turn that started it */
+function taskWireView(initial) {
+  const list = h("ol", { class: "task-wire" });
+  const summary = h("span", { class: "dir" });
+  watchTask(initial.taskId, (task = initial) => {
+    summary.textContent = `${task.status} · ${plural(task.polls, "poll")}`;
+    list.replaceChildren(
+      ...task.wire.map((w) =>
+        h("li", { class: w.dir === "you → host" ? "r-user" : "" },
+          h("span", { class: "r-dir", text: w.dir }),
+          h("span", { class: "r-body" },
+            w.dir === "you → host" ? h("span", { class: `rt ${w.method}`, text: w.method }) : h("code", { text: w.method }),
+            w.count > 1 && h("span", { class: "r-tag", text: `×${w.count}` }),
+            w.status && h("span", { class: `rt ${w.status.replace(/\s.*/, "")}`, text: w.status }),
+            w.detail && h("span", { class: "r-detail", text: w.detail }),
+          ),
+        ),
+      ),
+    );
+  });
+  return [h("div", { class: "io-label" }, "Task", summary), list];
 }
 
 /** Inspector: the rounds of one multi round-trip tools/call */
@@ -692,13 +874,20 @@ const textOf = (blocks = []) => blocks.filter((b) => b.type === "text").map((b) 
 function renderContextPill() {
   const pill = $("#context-pill");
   const sources = [...new Set([...pendingContext.values()].map((c) => c.appName))];
-  pill.hidden = sources.length === 0;
-  if (!sources.length) return;
+  // Step 6: tasks that ended since the last message also ride along with the next one
+  const ended = [...tasksQueuedForClaude].map((id) => taskState.get(id)).filter(Boolean);
+  const endedNames = [...new Set(ended.map((t) => toolsByName.get(t.tool)?.title ?? t.tool))];
+  pill.hidden = sources.length === 0 && ended.length === 0;
+  if (pill.hidden) return;
+  const what = [
+    sources.length && h("span", {}, h("b", { text: sources.join(", ") }), " shared an update"),
+    ended.length && h("span", {}, h("b", { text: endedNames.join(", ") }), ` ${ended.length === 1 ? "task" : "tasks"} finished`),
+  ].filter(Boolean);
   pill.replaceChildren(
-    icon("app"),
-    h("span", {}, h("b", { text: sources.join(", ") }), " shared an update — Claude will see it with your next message"),
+    icon(sources.length ? "app" : "clock"),
+    h("span", {}, ...what.flatMap((w, i) => (i ? [" · ", w] : [w])), " — Claude will see it with your next message"),
   );
-  pill.title = [...pendingContext.values()].map((c) => c.text).join("\n\n");
+  pill.title = [...[...pendingContext.values()].map((c) => c.text), ...ended.map((t) => t.resultText ?? t.status)].join("\n\n");
 }
 
 /** Inspector entry for a tool call the APP made (no Claude involved) */
@@ -978,7 +1167,7 @@ async function teardownApps() {
 }
 
 // ── Inspector: per-turn log ─────────────────────────────────────
-function logTurn(text, events, stats, contextSent = []) {
+function logTurn(text, events, stats, contextSent = [], taskUpdates = []) {
   turnNo++;
   const calls = events.filter((e) => e.type === "tool_call");
   totalCalls += calls.length;
@@ -992,6 +1181,11 @@ function logTurn(text, events, stats, contextSent = []) {
         h("details", { class: "ctx-sent" },
           h("summary", {}, icon("app"), `+ app context from ${contextSent.map((c) => c.appName).join(", ")}`),
           h("pre", { class: "io", text: contextSent.map((c) => c.text).join("\n\n") }),
+        ),
+      taskUpdates.length > 0 &&
+        h("details", { class: "ctx-sent" },
+          h("summary", {}, icon("clock"), `+ ${plural(taskUpdates.length, "task update")} (${taskUpdates.map((u) => u.status).join(", ")})`),
+          h("pre", { class: "io", text: taskUpdates.map((u) => u.text).join("\n\n") }),
         ),
       h("div", { class: "stats" },
         h("span", { class: "stat", title: "Round trips from the host to the Claude API" }, h("b", { text: String(stats.claudeCalls) }), ` Claude ${stats.claudeCalls === 1 ? "call" : "calls"}`),
@@ -1009,6 +1203,7 @@ function logTurn(text, events, stats, contextSent = []) {
                 h("code", { text: c.name }),
                 c.ui && h("span", { class: "ui-badge", title: c.ui.resourceUri }, icon("app"), "UI"),
                 c.rounds && h("span", { class: "ui-badge ask", title: "Paused to ask you (input_required)" }, icon("ask"), `${c.rounds.length} rounds`),
+                c.task && h("span", { class: "ui-badge task", title: "Returned a task (resultType: task)" }, icon("clock"), "task"),
                 h("span", { class: "srv", text: c.server }),
                 h("span", { class: "ms", text: fmtMs(c.ms) }),
                 icon("chevron", "chev"),
@@ -1016,7 +1211,10 @@ function logTurn(text, events, stats, contextSent = []) {
               h("div", { class: "io-label" }, "Arguments", h("span", { class: "dir", text: "host → server" })),
               h("pre", { class: "io", html: highlightJson(c.input) }),
               roundsView(c.rounds),
-              h("div", { class: "io-label" }, c.isError ? "Error" : c.ui ? "Text for Claude" : "Result", h("span", { class: "dir", text: c.ui ? "host → Claude" : "server → host" })),
+              c.task && taskWireView(c.task),
+              c.task
+                ? h("div", { class: "io-label" }, "Text for Claude", h("span", { class: "dir", text: "written by the host — a task has no text" }))
+                : h("div", { class: "io-label" }, c.isError ? "Error" : c.ui ? "Text for Claude" : "Result", h("span", { class: "dir", text: c.ui ? "host → Claude" : "server → host" })),
               h("pre", { class: "io", text: c.result }),
               c.ui && [
                 h("div", { class: "io-label" }, "structuredContent", h("span", { class: "dir", text: "host → app" })),
@@ -1067,7 +1265,7 @@ async function send(text, { via } = {}) {
     for (const [id, c] of contextEntries) if (pendingContext.get(id) === c) pendingContext.delete(id);
     renderContextPill();
     renderEvents(body, data.events);
-    logTurn(text, data.events, data.stats, contextSent);
+    logTurn(text, data.events, data.stats, contextSent, data.taskUpdates ?? []);
   } catch (err) {
     dots.remove();
     const msg = err instanceof TypeError ? "Couldn't reach the chatbot server. Is it running?" : err.message;
@@ -1108,8 +1306,10 @@ async function newChat() {
   if (busy) return;
   await teardownApps(); // give live MCP Apps a chance to clean up (ui/resource-teardown)
   pendingContext.clear();
+  await fetch("/api/reset", { method: "POST" }).catch(() => {}); // also cancels running tasks
+  for (const m of [taskState, taskViews, taskSlots, pendingTaskAsks]) m.clear();
+  tasksQueuedForClaude = new Set();
   renderContextPill();
-  await fetch("/api/reset", { method: "POST" }).catch(() => {});
   for (const t of thread.querySelectorAll(".turn")) t.remove();
   welcome.hidden = false;
   turnLog.replaceChildren();

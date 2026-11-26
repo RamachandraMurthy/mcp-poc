@@ -69,7 +69,7 @@
             <span class="g-sub">A tool pauses mid-call and the host collects an answer with a form.</span>
           </a>
           <a class="glance-card" href="#tasks">
-            <span class="g-head"><span class="g-name">Tasks</span><span class="pill next">Not built yet</span></span>
+            <span class="g-head"><span class="g-name">Tasks</span><span class="pill live">Live</span></span>
             <span class="g-q">“This will take a while”</span>
             <span class="g-sub">A tool call becomes a job the host polls until it finishes.</span>
           </a>
@@ -303,8 +303,10 @@ server.registerTool("checkout", { inputSchema: z.object({}) }, async (_args, ctx
             for example "The customer declined checkout".</li>
           <li><code>npm run check:elicitation</code> runs both flows without a browser, with a scripted "user" answering.</li>
         </ul>
-        <p class="note">How the host side works here: the MCP SDK calls our <code>elicitation/create</code> handler. The handler
-          pushes the form to the browser (Server-Sent Events) and waits for your answer, then the SDK retries the call itself.</p>
+        <p class="note">How the host side works here: the client library calls our input handler. For a plain SDK client that's
+          the <code>elicitation/create</code> handler. Since <a href="#tasks">Tasks</a>, this server's calls go through an ext-tasks
+          session, and its <code>onInputRequest</code> does the job. Either way, the handler pushes the form to the browser
+          (Server-Sent Events), waits for your answer, and the library retries the call itself.</p>
 
         <h3>Rules worth knowing</h3>
         <ul class="facts">
@@ -330,31 +332,108 @@ server.registerTool("checkout", { inputSchema: z.object({}) }, async (_args, ctx
       <section id="tasks">
         <div class="sec-head">
           <h2>Tasks</h2>
-          <span class="pill next">Not built yet</span>
+          <span class="pill live">Live</span>
+          <a class="try" href="/#tasks">Try it →</a>
         </div>
         <p class="sec-lede">For work that takes longer than a request should. Instead of a result, the tool call returns a
-          <b>task</b>; the host polls it and collects the result when it's done. Since 2026-07-28 this is the
-          <code>io.modelcontextprotocol/tasks</code> extension.</p>
+          <b>task</b> right away; the host follows it and collects the result when it's done. The task can pause to ask the
+          user something, and the user can cancel it. Since 2026-07-28 this is the <code>io.modelcontextprotocol/tasks</code>
+          extension.</p>
 
         <h3>How it works</h3>
         <ol class="seq">
-          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tools/call place_order</code><span class="why">Host declared the tasks extension in its capabilities</span></li>
-          <li><span class="actor actor-server">Server</span><span class="to">→</span><span class="actor actor-host">Host</span><code>resultType: "task"</code><span class="why">taskId, status, ttlMs, pollIntervalMs</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tools/call checkout</code><span class="why">The request's capabilities include the tasks extension</span></li>
+          <li><span class="actor actor-server">Server</span><span class="to">→</span><span class="actor actor-host">Host</span><code>resultType: "task"</code><span class="why">taskId, status, statusMessage, ttlMs, pollIntervalMs (times in ms)</span></li>
           <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tasks/get</code><span class="why">Every pollIntervalMs: working… working…</span></li>
-          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tasks/update</code><span class="why">Only if the task paused in input_required</span></li>
-          <li><span class="actor actor-server">Server</span><span class="to">→</span><span class="actor actor-host">Host</span><code>status: "completed"</code><span class="why">The result is included in tasks/get</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tasks/update</code><span class="why">Only if tasks/get showed input_required: the answers, by key</span></li>
+          <li><span class="actor actor-server">Server</span><span class="to">→</span><span class="actor actor-host">Host</span><code>status: "completed"</code><span class="why">tasks/get now carries the original tools/call result</span></li>
         </ol>
 
         <div class="states" aria-label="Task states">
           <span class="state working">working</span><span class="to">⇄</span><span class="state input">input_required</span><span class="to">→</span>
           <span class="state done">completed</span><span class="state failed">failed</span><span class="state cancelled">cancelled</span>
         </div>
+
+        <h3>On the wire</h3>
+        <pre class="code"><code>// Server → host: the tools/call answer is a task, not a result
+{ "result": { "resultType": "task", "taskId": "Q124L…Ktw", "status": "working",
+    "statusMessage": "Order MB-7446 placed — starting on it",
+    "createdAt": "2026-11-26T18:20:02Z", "lastUpdatedAt": "2026-11-26T18:20:02Z",
+    "ttlMs": 1800000, "pollIntervalMs": 1000 } }
+
+// Host → server, a few polls later: tasks/get { "taskId": "Q124L…Ktw" }
+{ "result": { "resultType": "complete", "taskId": "Q124L…Ktw", "status": "input_required",
+    "inputRequests": { "oat-swap-1": { "method": "elicitation/create", "params": {
+      "mode": "form", "message": "Sorry, we just ran out of oat milk! …",
+      "requestedSchema": { … } } } }, … } }
+
+// Host → server: tasks/update { "taskId": "Q124L…Ktw",
+//   "inputResponses": { "oat-swap-1": { "action": "accept", "content": { "swap": "whole" } } } }
+
+// …and finally tasks/get → "status": "completed",
+//   "result": { "content": [ … ], "structuredContent": { … } }</code></pre>
         <ul class="facts">
-          <li><code>tasks/get</code> polls (the default); <code>tasks/update</code> answers an <code>input_required</code> pause;
-            <code>tasks/cancel</code> asks the server to stop (cooperatively).</li>
-          <li>Push updates are optional: clients can opt in to <code>notifications/tasks</code> on a <code>subscriptions/listen</code> stream.</li>
-          <li>Servers should only hand a task to a client that declared support for the extension; others get a normal result.</li>
-          <li>In TypeScript the extension ships separately as <code>@modelcontextprotocol/ext-tasks</code> (0.x at the time of writing).</li>
+          <li><b>Only three methods:</b> <code>tasks/get</code>, <code>tasks/update</code>, <code>tasks/cancel</code>. There's no
+            <code>tasks/list</code> (so one client can't discover another's tasks) and no separate “get the result” call.</li>
+          <li><b>The server decides</b> per request whether to answer with a task, and may only do so if the client declared the
+            extension on that request. A client that declared it must accept either kind of answer.</li>
+          <li><b>A taskId is a bearer token:</b> make it unguessable, and still check that the caller may see that task.</li>
+          <li><b>Cancel is cooperative</b> and eventually consistent: the server acknowledges, then stops when it can.</li>
+          <li><b>failed</b> is for protocol-level errors. A tool that fails in the ordinary way still ends
+            <b>completed</b>, with <code>isError: true</code> in its result.</li>
+          <li>Polling is the baseline. Push is optional: <code>notifications/tasks</code> on a <code>subscriptions/listen</code> stream.</li>
+        </ul>
+
+        <h3>In TypeScript</h3>
+        <p>The extension isn't in the core SDK. On the <b>client</b>, <code>@modelcontextprotocol/ext-tasks</code> (0.2) does the
+          polling, the questions and cancellation. On the <b>server</b> there's no helper yet, but the core SDK lets a tool return
+          its own <code>resultType</code>, and custom methods go in with <code>setRequestHandler</code>. This POC's
+          <code>src/tasks.ts</code> is a small runtime built on that:</p>
+        <pre class="code"><code>// server — the tool answers at once; the work carries on in the background
+server.registerTool("checkout", { inputSchema: z.object({}) }, async (_args, ctx) =&gt; {
+  if (!clientSupportsTasks(ctx)) return placeOrderNow();  // old clients: a normal result
+  return tasks.start("Order placed", async (t) =&gt; {
+    t.progress("Pulling a shot…");                         // → statusMessage
+    const answer = await t.ask("oat-swap-1", question);    // → input_required
+    await t.sleep(2000);                                   // wakes early if cancelled
+    return { content: [{ type: "text", text: "Ready!" }] }; // → completed + result
+  });
+});
+tasks.attach(server); // tasks/get, tasks/update, tasks/cancel
+
+// client — one session per server; callTool returns "immediate" or "task"
+const session = createTaskSessionFromClient(client, {
+  endpointId, rawDispatch, v2RequestFraming,
+  onInputRequest, // a task (or a tool call) asks the user something: show the form
+});
+const execution = await session.callTool("checkout", {});
+if (execution.kind === "task") {
+  const { outcome } = await execution.settle({ onEvent: (e) =&gt; render(e) });
+}</code></pre>
+        <p class="note">Why <code>rawDispatch</code>: the core client only knows the <code>complete</code> and
+          <code>input_required</code> result types, so it rejects <code>"task"</code>. The session needs a raw path to the server.
+          Here, the hub writes those JSON-RPC requests straight onto the stdio transport and takes the matching responses back before the SDK sees them.</p>
+
+        <h3>What you can see in this POC</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Tool</th><th>Becomes a task…</th><th>Along the way</th></tr></thead>
+          <tbody>
+            <tr><td><code>checkout</code></td><td>after the confirmation form (asked first, within the call)</td><td>Brews drink by drink; an oat-milk drink pauses the task to ask what to use instead</td></tr>
+            <tr><td><code>place_catering_order</code> (new)</td><td>always: 10–120 cups takes a while</td><td>Brews in batches of six; a good one to cancel midway</td></tr>
+          </tbody>
+        </table></div>
+        <ul class="facts">
+          <li><b>In the chat</b>, the call returns in milliseconds and Claude's turn ends. A <b>task card</b> keeps updating: each
+            status message, a clock, how often the host polled, and a <b>Cancel task</b> button.</li>
+          <li>A task's question (<code>input_required</code>) appears <b>inside its card</b>. Your answer goes back in
+            <code>tasks/update</code>.</li>
+          <li><b>Claude</b> gets no text from a task. The host writes one (“This started a background task…”). When the task
+            ends, the host adds a <code>&lt;task_update&gt;</code> to your next message; the pill above the composer tells you.</li>
+          <li><b>Under the hood</b>, the call shows a <span class="kbd-badge task">task</span> badge and a live wire log:
+            <code>tools/call → task</code>, the <code>tasks/get</code> polls (repeats folded into ×N), <code>tasks/update</code>,
+            <code>tasks/cancel</code>.</li>
+          <li><code>npm run check:tasks</code> runs it all without a browser, including the spec's error codes: −32021 for a client
+            that didn't declare the extension, −32602 for an unknown task.</li>
         </ul>
 
         <h3>Where you'd use it</h3>
@@ -467,7 +546,9 @@ description: Recommend drinks and pastries that avoid a customer's allergens.
             <ul>
               <li><a href="https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation">Elicitation (2026-07-28)</a></li>
               <li><a href="https://modelcontextprotocol.io/extensions/tasks/overview">Tasks extension overview</a></li>
-              <li><a href="https://github.com/modelcontextprotocol/ext-tasks">ext-tasks specification</a></li>
+              <li><a href="https://modelcontextprotocol.github.io/ext-tasks/specification/2026-07-28/tasks.html">Tasks specification (2026-07-28)</a></li>
+              <li><a href="https://modelcontextprotocol.github.io/ext-tasks/typescript/">ext-tasks TypeScript guide</a></li>
+              <li><a href="https://github.com/modelcontextprotocol/ext-tasks">ext-tasks repository</a></li>
             </ul>
           </div>
           <div>
