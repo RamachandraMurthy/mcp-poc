@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MCP Beans Menu</title>
+  <style>
+    /* Neutrals + fonts come from the HOST (spec style variables) so the app blends in.
+       The coffee accent and category tints are the app's own brand. Fallbacks keep it
+       looking right in hosts that don't send variables. */
+    :root {
+      color-scheme: light dark;
+      --bg: var(--color-background-primary, light-dark(#ffffff, #1c1815));
+      --bg-2: var(--color-background-secondary, light-dark(#fbf8f4, #221d19));
+      --bg-3: var(--color-background-tertiary, light-dark(#f3ede5, #2a241f));
+      --ink: var(--color-text-primary, light-dark(#1f1a16, #f3ece4));
+      --ink-2: var(--color-text-secondary, light-dark(#4f453d, #d2c5b8));
+      --muted: var(--color-text-tertiary, light-dark(#8a7e74, #9a8c80));
+      --line: var(--color-border-primary, light-dark(#e9e1d7, #2f2823));
+      --line-2: var(--color-border-secondary, light-dark(#dcd1c4, #40372f));
+      --radius: var(--border-radius-lg, 12px);
+      --radius-sm: var(--border-radius-sm, 8px);
+      --font: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+      --shadow: var(--shadow-md, 0 1px 2px rgb(0 0 0 / .05), 0 6px 18px rgb(0 0 0 / .08));
+
+      --accent: light-dark(#7c4a21, #d9a066);
+      --accent-hover: light-dark(#693d1a, #e6b27c);
+      --accent-ink: light-dark(#ffffff, #1b140e);
+      --accent-soft: light-dark(#f2e7db, #2e241b);
+      --ok: light-dark(#2f7a55, #6fcf9b);
+      --ok-soft: light-dark(#e6f2ec, #1a2a22);
+      --err: light-dark(#b42318, #f28b82);
+      --err-soft: light-dark(#fdecea, #3a1f1d);
+      --t-hot: light-dark(#fdf0e1, #33240f);
+      --t-iced: light-dark(#e3f2f7, #10262d);
+      --t-tea: light-dark(#e7f4e8, #142a19);
+      --t-pastry: light-dark(#fbe9ef, #321823);
+    }
+    :root[data-theme="light"] { color-scheme: light; }
+    :root[data-theme="dark"] { color-scheme: dark; }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+    button { font: inherit; color: inherit; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    [hidden] { display: none !important; }
+    .menu { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+
+    /* Header + category tabs */
+    .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .title { display: flex; align-items: baseline; gap: 8px; }
+    .title h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+    .title span { color: var(--muted); font-size: 13px; }
+    .tabs { display: flex; gap: 4px; padding: 3px; background: var(--bg-3); border-radius: 999px; }
+    .tab {
+      border: 0; background: none; color: var(--ink-2); cursor: pointer;
+      font: 500 13px/1 var(--font); padding: 7px 12px; border-radius: 999px;
+      display: inline-flex; align-items: center; gap: 6px;
+      transition: background .15s, color .15s;
+    }
+    .tab:hover { color: var(--ink); }
+    .tab[aria-selected="true"] { background: var(--bg); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+    .tab .n { font-size: 11px; color: var(--muted); }
+
+    /* Card grid */
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 12px; }
+    .card {
+      display: flex; flex-direction: column; overflow: hidden; padding: 0; text-align: left; cursor: pointer;
+      background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+      transition: transform .15s, box-shadow .15s, border-color .15s;
+      animation: rise .3s ease-out both; animation-delay: calc(var(--i, 0) * 35ms);
+    }
+    .card:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--line-2); }
+    .card:active { transform: translateY(0); }
+    .poster { position: relative; height: 96px; display: grid; place-items: center; }
+    .emoji { font-size: 44px; line-height: 1; filter: drop-shadow(0 4px 6px rgb(0 0 0 / .12)); transition: transform .2s; }
+    .card:hover .emoji { transform: scale(1.08) rotate(-4deg); }
+    .cat {
+      position: absolute; top: 8px; left: 8px;
+      font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase;
+      padding: 2px 7px; border-radius: 999px; background: rgb(255 255 255 / .6); color: var(--ink-2);
+    }
+    :root[data-theme="dark"] .cat { background: rgb(0 0 0 / .3); }
+    .hot .poster, .detail-poster.hot { background: var(--t-hot); }
+    .iced .poster, .detail-poster.iced { background: var(--t-iced); }
+    .tea .poster, .detail-poster.tea { background: var(--t-tea); }
+    .pastry .poster, .detail-poster.pastry { background: var(--t-pastry); }
+
+    .info { padding: 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; width: 100%; }
+    .info h2 { margin: 0; font-size: 14.5px; font-weight: 650; }
+    .info p {
+      margin: 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.45;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .meta { margin-top: auto; padding-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .price { font-weight: 700; font-size: 15px; font-variant-numeric: tabular-nums; }
+    .price small { font-weight: 500; font-size: 11px; color: var(--muted); margin-right: 3px; }
+    .tag { font-size: 11px; font-weight: 500; color: var(--accent); background: var(--accent-soft); padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+    .card .add-hint { font-size: 11px; font-weight: 600; color: var(--accent); opacity: 0; transition: opacity .15s; }
+    .card:hover .add-hint, .card:focus-visible .add-hint { opacity: 1; }
+
+    .pricing { padding: 10px 12px; border-radius: var(--radius-sm); background: var(--bg-2); border: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--ink-2); }
+    .pricing b { color: var(--ink); font-weight: 600; }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border: 1px solid var(--line-2); background: var(--bg); color: var(--ink);
+      border-radius: 10px; padding: 9px 16px; font-weight: 600; font-size: 14px; cursor: pointer;
+      transition: background .15s, border-color .15s, transform .1s;
+    }
+    .btn:hover { background: var(--bg-3); }
+    .btn:active { transform: scale(.98); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+    .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn:disabled { opacity: .55; cursor: default; transform: none; }
+    .link { border: 0; background: none; padding: 4px 0; color: var(--ink-2); font-weight: 500; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+    .link:hover { color: var(--ink); }
+
+    /* Customize panel */
+    .detail { display: flex; flex-direction: column; gap: 12px; animation: rise .2s ease-out; }
+    .detail-body { display: grid; grid-template-columns: 200px 1fr; gap: 20px; align-items: start; }
+    .detail-poster { height: 200px; border-radius: var(--radius); display: grid; place-items: center; position: relative; }
+    .detail-poster .emoji { font-size: 84px; }
+    .detail-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+    .detail-main h2 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+    .detail-main > p { margin: 2px 0 0; color: var(--ink-2); }
+    .opt { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 7px; }
+    .opt legend { padding: 0; margin-bottom: 7px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+    .choices { display: flex; flex-wrap: wrap; gap: 6px; }
+    .choice {
+      border: 1px solid var(--line-2); background: var(--bg); border-radius: 10px; cursor: pointer;
+      padding: 7px 12px; font-size: 13.5px; font-weight: 500; display: inline-flex; align-items: baseline; gap: 6px;
+      transition: background .15s, border-color .15s, color .15s;
+    }
+    .choice small { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+    .choice:hover { border-color: var(--accent); }
+    .choice[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+    .choice[aria-pressed="true"] small { color: inherit; opacity: .8; }
+    .stepper { display: inline-flex; align-items: center; border: 1px solid var(--line-2); border-radius: 10px; overflow: hidden; width: max-content; }
+    .stepper button { width: 36px; height: 34px; border: 0; background: var(--bg); cursor: pointer; font-size: 17px; line-height: 1; }
+    .stepper button:hover:not(:disabled) { background: var(--bg-3); }
+    .stepper button:disabled { color: var(--muted); opacity: .5; cursor: default; }
+    .stepper output { min-width: 38px; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .opt-row { display: flex; align-items: center; gap: 10px; }
+    .opt-row .hint { font-size: 12.5px; color: var(--muted); }
+    .detail-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+    .detail-price small { display: block; font-size: 11.5px; color: var(--muted); }
+    .detail-price b { font-size: 22px; font-variant-numeric: tabular-nums; }
+    .detail-error { margin: 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--err-soft); color: var(--err); font-size: 13px; }
+
+    /* Toast + cart */
+    .toast { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: var(--radius-sm); background: var(--ok-soft); color: var(--ok); font-size: 13.5px; font-weight: 500; animation: rise .2s ease-out; }
+    .cart { display: flex; align-items: center; gap: 14px; padding: 10px 10px 10px 14px; border-radius: var(--radius); background: var(--bg-2); border: 1px solid var(--line); }
+    .cart-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+    .cart-icon { font-size: 20px; }
+    .cart-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
+    .cart-text b { font-size: 13.5px; }
+    .cart-text span { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cart-total { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+    /* Loading + notices */
+    .skeleton { height: 196px; border-radius: var(--radius); background: linear-gradient(90deg, var(--bg-2), var(--bg-3), var(--bg-2)); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
+    .notice { padding: 28px 16px; text-align: center; color: var(--ink-2); }
+    .notice b { display: block; color: var(--ink); margin-bottom: 4px; }
+
+    @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+    @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+    @media (max-width: 520px) {
+      .detail-body { grid-template-columns: 1fr; }
+      .detail-poster { height: 140px; }
+      .cart { flex-wrap: wrap; }
+    }
+  </style>
+</head>
+<body>
+  <main class="menu" id="root" aria-busy="true">
+    <header class="head" id="head">
+      <div class="title"><h1>MCP Beans Menu</h1><span id="count">Loading…</span></div>
+      <nav class="tabs" id="tabs" role="tablist" aria-label="Category"></nav>
+    </header>
+
+    <div class="toast" id="toast" role="status" hidden></div>
+
+    <section id="grid-view">
+      <div class="grid" id="grid" aria-live="polite">
+        <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+      </div>
+    </section>
+    <footer class="pricing" id="pricing" hidden></footer>
+
+    <section id="detail-view" hidden></section>
+
+    <footer class="cart" id="cart" hidden>
+      <div class="cart-info">
+        <span class="cart-icon" aria-hidden="true">🧾</span>
+        <div class="cart-text"><b id="cart-count"></b><span id="cart-items"></span></div>
+      </div>
+      <span class="cart-total" id="cart-total"></span>
+      <button class="btn primary" id="checkout" type="button">Checkout</button>
+    </footer>
+  </main>
+  <!--APP_SCRIPT-->
+</body>
+</html>

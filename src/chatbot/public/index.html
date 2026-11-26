@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>MCP Beans · Barista Chat</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☕</text></svg>" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="app" id="app">
+    <!-- ── Top bar ─────────────────────────────────────────────── -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M10 2v2M14 2v2M6 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/></svg>
+        </span>
+        <div class="brand-text">
+          <span class="brand-name">MCP Beans</span>
+          <span class="brand-tag">Barista chat</span>
+        </div>
+      </div>
+
+      <div class="status" id="status" role="status">
+        <span class="dot"></span><span class="status-text">Connecting…</span>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="badge" id="model" title="Claude model">—</span>
+        <button class="icon-btn" id="toggle-panel" aria-label="Toggle under-the-hood panel" aria-pressed="true" title="Under the hood">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+        </button>
+        <button class="btn" id="new-chat">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          <span>New chat</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- ── Chat ──────────────────────────────────────────────── -->
+      <main class="chat">
+        <div class="scroller" id="scroller">
+          <div class="thread" id="thread" aria-live="polite">
+            <section class="welcome" id="welcome">
+              <div class="welcome-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M10 2v2M14 2v2M6 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/></svg>
+              </div>
+              <h1 id="greeting">Good morning</h1>
+              <p>I'm your MCP Beans barista. Ask about the menu or just tell me what you'd like — I'll take care of the order.</p>
+              <div class="suggestions" id="suggestions">
+                <button class="suggestion" data-prompt="What's on the menu?">
+                  <span class="s-icon">📋</span><span class="s-title">What's on the menu?</span><span class="s-sub">Browse drinks &amp; pastries</span>
+                </button>
+                <button class="suggestion" data-prompt="I'd like a large oat latte with an extra shot">
+                  <span class="s-icon">☕</span><span class="s-title">Large oat latte, extra shot</span><span class="s-sub">Order with customizations</span>
+                </button>
+                <button class="suggestion" data-prompt="Add a butter croissant to my order">
+                  <span class="s-icon">🥐</span><span class="s-title">Add a butter croissant</span><span class="s-sub">Add something to eat</span>
+                </button>
+                <button class="suggestion" data-prompt="What's my order and total so far?">
+                  <span class="s-icon">🧾</span><span class="s-title">What's my total?</span><span class="s-sub">Review the order</span>
+                </button>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <footer class="composer-wrap">
+          <div class="context-pill" id="context-pill" role="status" hidden></div>
+          <form class="composer" id="composer">
+            <label for="input" class="sr-only">Message</label>
+            <textarea id="input" rows="1" placeholder="Ask the barista…" autocomplete="off"></textarea>
+            <button class="send" id="send" type="submit" aria-label="Send message" disabled>
+              <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+          </form>
+          <p class="hint"><kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line</p>
+        </footer>
+      </main>
+
+      <!-- ── Under the hood ────────────────────────────────────── -->
+      <aside class="inspector" id="inspector" aria-label="Under the hood">
+        <div class="inspector-head">
+          <div>
+            <h2>Under the hood</h2>
+            <p>What the host does for each message</p>
+          </div>
+          <button class="icon-btn only-narrow" id="close-panel" aria-label="Close panel">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="tabs" role="tablist">
+          <button role="tab" class="tab active" aria-selected="true" data-tab="activity">Activity <span class="count" id="activity-count">0</span></button>
+          <button role="tab" class="tab" aria-selected="false" data-tab="servers">MCP servers</button>
+        </div>
+        <div class="tab-panel" id="tab-activity">
+          <div class="empty-state" id="activity-empty">
+            <svg viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+            <p>No activity yet.</p>
+            <span>Send a message and watch Claude call the MCP server's tools.</span>
+          </div>
+          <ol class="turn-log" id="turn-log"></ol>
+        </div>
+        <div class="tab-panel" id="tab-servers" hidden>
+          <div id="servers"></div>
+        </div>
+      </aside>
+      <div class="scrim only-narrow" id="scrim"></div>
+    </div>
+  </div>
+</body>
+</html>

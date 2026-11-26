@@ -1,0 +1,6 @@
+{
+  "coffee-shop": {
+    "command": "npx",
+    "args": ["tsx", "src/server-v2.ts"]
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "name": "mcp-apps-poc",
+  "version": "1.0.0",
+  "description": "Learning project: how MCP Apps work.",
+  "main": "dist/server-v1.js",
+  "scripts": {
+    "v1": "tsx src/server-v1.ts",
+    "typecheck": "tsc --noEmit",
+    "inspect:v1": "npx @modelcontextprotocol/inspector@latest npx tsx src/server-v1.ts",
+    "demo:v1": "tsx src/demo-client-v1.ts",
+    "chat": "tsx --env-file-if-exists=.env src/chatbot/server.ts",
+    "chat:v1": "tsx --env-file-if-exists=.env src/chatbot/server.ts mcp-servers.v1.json",
+    "inspect:v2": "npx @modelcontextprotocol/inspector@latest npx tsx src/server-v2.ts",
+    "check:ui": "tsx scripts/check-ui-build.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "dompurify": "^3.5.0",
+    "express": "^5.3.0",
+    "marked": "^18.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "type": "module"
+}
