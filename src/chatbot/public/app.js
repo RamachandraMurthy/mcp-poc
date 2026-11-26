@@ -33,6 +33,10 @@ const ICONS = {
   chevron: '<path d="M6 9l6 6 6-6"/>',
   app: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   shield: '<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/>',
+  ask: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M9.5 10a2.5 2.5 0 1 1 3.3 2.4c-.5.2-.8.6-.8 1.1v.3M12 16.5h.01"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  retry: '<path d="M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.2L3 16M3 21v-5h5"/>',
 };
 const icon = (name, cls = "") => {
   const span = document.createElement("span");
@@ -102,9 +106,176 @@ let turnNo = 0;
 let totalCalls = 0;
 let toolsByName = new Map(); // from /api/status — used for the app's toolInfo context
 
-// ── Greeting ────────────────────────────────────────────────────
-const hour = new Date().getHours();
-$("#greeting").textContent = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+// ── Features: one "lesson" per MCP feature ──────────────────────
+// The menu in the top bar and the welcome screen are both built from this list.
+// `status: "live"` means the demo works in this build; "planned" means it isn't built yet.
+const FEATURE_ICONS = {
+  apps: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  elicitation: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M9.5 10a2.5 2.5 0 1 1 3.3 2.4c-.5.2-.8.6-.8 1.1v.3M12 16.5h.01"/>',
+  tasks: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/>',
+  skills: '<path d="M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2V5z"/><path d="M4 19a2 2 0 0 1 2-2h12M9 7h6M9 10.5h4"/>',
+};
+
+const FEATURES = [
+  {
+    id: "apps",
+    label: "MCP Apps",
+    status: "live",
+    title: "MCP Apps",
+    tagline:
+      "The server ships its own interactive UI. The chatbot renders it in a sandboxed frame inside the conversation — and the UI can call tools and talk back to Claude.",
+    flow: [
+      ["Claude calls get_menu", "The tool declares a ui:// resource"],
+      ["The host renders the app", "Sandboxed iframe + AppBridge"],
+      ["The app acts directly", "Tool calls with 0 Claude calls"],
+    ],
+    suggestions: [
+      { icon: "📋", title: "What's on the menu?", sub: "Opens the interactive menu app", prompt: "What's on the menu?" },
+      { icon: "🍵", title: "Show me the teas", sub: "Same app, filtered by the tool input", prompt: "Show me just the teas" },
+      { icon: "☕", title: "Large oat latte, extra shot", sub: "Plain tool call — no UI", prompt: "I'd like a large oat latte with an extra shot" },
+      { icon: "🧾", title: "What's my total?", sub: "Claude reads the order", prompt: "What's my order and total so far?" },
+    ],
+  },
+  {
+    id: "elicitation",
+    label: "Elicitation",
+    status: "live",
+    title: "Elicitation",
+    tagline:
+      "A tool can pause mid-call and ask the user for input — a confirmation, a choice, a missing detail. The host shows a form, and the answer goes straight back to the server, not through Claude.",
+    flow: [
+      ["The tool returns input_required", "…with a small form schema"],
+      ["The host shows the form", "You send an answer, decline, or close it"],
+      ["The host retries the call", "Answers ride along in inputResponses"],
+    ],
+    suggestions: [
+      { icon: "🥛", title: "Add a latte", sub: "No milk given, so the server asks you", prompt: "Add a latte to my order" },
+      { icon: "🧾", title: "Mocha, then check out", sub: "Checkout asks for a name, pickup time and confirmation", prompt: "Add a large mocha with oat milk, then check me out" },
+      { icon: "☕", title: "Large oat latte, extra shot", sub: "Nothing missing, so no question is asked", prompt: "I'd like a large oat latte with an extra shot" },
+      { icon: "✋", title: "Chai, then try declining", sub: "Press Decline at checkout and see what Claude does", prompt: "Add a chai latte and check out" },
+    ],
+  },
+  {
+    id: "tasks",
+    label: "Tasks",
+    status: "planned",
+    title: "Tasks",
+    tagline:
+      "Long-running work without blocking the chat. A tool call returns a task handle; the host polls it as it moves from working to completed — and it can pause to ask for input along the way.",
+    flow: [
+      ["The tool call returns a task", "taskId + pollIntervalMs"],
+      ["The host polls tasks/get", "working → completed"],
+      ["The result arrives", "…or input_required, failed, cancelled"],
+    ],
+    suggestions: [
+      { icon: "☕", title: "Place the order & watch it brew", sub: "Queued → brewing → ready" },
+      { icon: "📦", title: "Big catering order", sub: "A slow job you can cancel midway" },
+    ],
+  },
+  {
+    id: "skills",
+    label: "Skills",
+    status: "planned",
+    title: "Skills over MCP",
+    tagline:
+      "A server ships playbooks (SKILL.md) next to its tools. The host shows Claude only their names and descriptions, and loads a full skill only when it's needed.",
+    flow: [
+      ["skills/list", "A catalog: name + description"],
+      ["Claude picks a skill", "The host loads SKILL.md on demand"],
+      ["It follows the playbook", "Uses the server's tools the right way"],
+    ],
+    suggestions: [
+      { icon: "🌰", title: "Allergy-safe recommendation", sub: "Barista playbook: allergens & swaps" },
+      { icon: "🍰", title: "What pairs with a mocha?", sub: "A pairing-guide skill" },
+    ],
+  },
+];
+const featureById = new Map(FEATURES.map((f) => [f.id, f]));
+const featureIcon = (id) => {
+  const span = document.createElement("span");
+  span.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${FEATURE_ICONS[id]}</svg>`;
+  return span.firstChild;
+};
+
+const initialFeature = () => {
+  const fromHash = location.hash.slice(1);
+  if (featureById.has(fromHash)) return fromHash;
+  const saved = localStorage.getItem("feature");
+  return featureById.has(saved) ? saved : "apps";
+};
+let currentFeature = initialFeature();
+
+function renderNav() {
+  const nav = $("#features");
+  nav.replaceChildren(
+    ...FEATURES.map((f) =>
+      h("button", {
+        type: "button",
+        class: `feature-tab${f.id === currentFeature ? " active" : ""}`,
+        "aria-current": f.id === currentFeature ? "page" : null,
+        "data-feature": f.id,
+        title: f.status === "live" ? `${f.label} — live demo` : `${f.label} — not built yet`,
+        onclick: () => selectFeature(f.id),
+      },
+        featureIcon(f.id),
+        h("span", { class: "ft-label", text: f.label }),
+        f.status === "live"
+          ? h("span", { class: "ft-dot live", "aria-label": "live" })
+          : h("span", { class: "ft-dot", "aria-label": "not built yet" }),
+      ),
+    ),
+  );
+}
+
+function renderWelcome() {
+  const f = featureById.get(currentFeature);
+  const live = f.status === "live";
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  welcome.replaceChildren(h("div", { class: "welcome-inner" },
+    h("div", { class: "welcome-mark", "aria-hidden": "true" }, featureIcon(f.id)),
+    h("div", { class: "welcome-eyebrow" },
+      h("span", { text: greeting }),
+      h("span", { class: "sep", text: "·" }),
+      h("span", { class: `pill ${live ? "live" : "next"}`, text: live ? "Live" : "Not built yet" }),
+    ),
+    h("h1", { text: f.title }),
+    h("p", { class: "tagline", text: f.tagline }),
+    h("ol", { class: "flow", "aria-label": "How it works" },
+      f.flow.map(([title, sub], i) =>
+        h("li", {}, h("span", { class: "n", text: String(i + 1) }), h("b", { text: title }), h("span", { text: sub })),
+      ),
+    ),
+    h("div", { class: "suggestions-head" },
+      h("span", { text: live ? "Try it" : "What you'll be able to try" }),
+      h("a", { href: `/help.html#${f.id}`, text: "How it works →" }),
+    ),
+    h("div", { class: `suggestions${live ? "" : " preview"}` },
+      f.suggestions.map((s) =>
+        live
+          ? h("button", { type: "button", class: "suggestion", "data-prompt": s.prompt },
+              h("span", { class: "s-icon", text: s.icon }), h("span", { class: "s-title", text: s.title }), h("span", { class: "s-sub", text: s.sub }))
+          : h("div", { class: "suggestion disabled", "aria-disabled": "true" },
+              h("span", { class: "s-icon", text: s.icon }), h("span", { class: "s-title", text: s.title }), h("span", { class: "s-sub", text: s.sub })),
+      ),
+    ),
+    !live && h("p", { class: "welcome-note", text: `This demo isn't built yet. The chat still works with the coffee shop tools, and the guide explains how ${f.label} works.` }),
+  ));
+}
+
+async function selectFeature(id) {
+  if (!featureById.has(id) || busy) return;
+  const changed = id !== currentFeature;
+  currentFeature = id;
+  localStorage.setItem("feature", id);
+  history.replaceState(null, "", `#${id}`);
+  renderNav();
+  // Each feature is its own lesson: switching starts a fresh chat
+  if (changed && thread.querySelector(".turn")) await newChat();
+  renderWelcome();
+  welcome.hidden = false;
+}
+window.addEventListener("hashchange", () => selectFeature(location.hash.slice(1)));
 
 // ── Status + servers tab ────────────────────────────────────────
 async function loadStatus() {
@@ -123,23 +294,45 @@ async function loadStatus() {
       $(".status-text", status).textContent = `${servers.join(", ")} · ${plural(s.tools.length, "tool")}`;
     }
     status.title = "Connected MCP servers";
-    renderServers(servers, s.tools);
+    renderServers(servers, s.tools, s.servers ?? []);
   } catch {
     status.className = "status err";
     $(".status-text", status).textContent = "Chatbot server unreachable";
   }
 }
 
-function renderServers(servers, tools) {
+/** Step 4: how the host and this server agreed to talk (era, opening messages, a sample request) */
+function protocolBlock(p) {
+  if (!p) return null;
+  const modern = p.era === "modern";
+  const opening = p.opening.flatMap((m, i) => [i > 0 && h("span", { class: "arrow", text: "→" }), h("code", { text: m })]);
+  return h("div", { class: "proto" },
+    h("div", { class: "proto-row" },
+      h("span", { class: `era ${modern ? "modern" : "legacy"}`, text: `${p.protocolVersion ?? "?"} · ${modern ? "stateless" : "legacy"}` }),
+      h("span", { class: "proto-note", text: modern ? "Found via server/discover — no initialize handshake" : "Classic initialize handshake (2025 era)" }),
+    ),
+    h("div", { class: "opening" }, h("span", { class: "lbl", text: "Session opened with" }), opening),
+    p.sampleRequest &&
+      h("details", { class: "sample" },
+        h("summary", {}, icon("chevron", "chev"), modern ? "First request — note the _meta envelope" : "First request — no envelope"),
+        h("pre", { class: "io", html: highlightJson(p.sampleRequest) }),
+      ),
+  );
+}
+
+function renderServers(servers, tools, protocols) {
   const root = $("#servers");
   root.replaceChildren();
   for (const name of servers) {
     const own = tools.filter((t) => t.server === name);
+    const proto = protocols.find((p) => p.server === name);
     root.append(
       h("div", { class: "server-card" },
         h("div", { class: "server-head" },
-          h("div", { class: "server-name" }, h("span", { class: "dot" }), name),
+          h("div", { class: "server-name" }, h("span", { class: "dot" }), name,
+            proto?.serverInfo && h("span", { class: "server-ver", text: `${proto.serverInfo.name} ${proto.serverInfo.version}` })),
           h("div", { class: "server-meta", text: `stdio · ${plural(own.length, "tool")}${own.some((t) => t.ui) ? " · MCP Apps" : ""}` }),
+          protocolBlock(proto),
         ),
         own.map((t) => {
           const props = t.inputSchema?.properties ?? {};
@@ -168,7 +361,7 @@ function renderServers(servers, tools) {
       ),
       h("p", {
         class: "explain",
-        text: "The host fetched these with tools/list when it started, then handed them to Claude as tool definitions. Highlighted parameters are required. Tools marked UI declare an MCP App (_meta.ui.resourceUri) that the host renders with their result.",
+        text: "The host fetched these with tools/list when it started, then handed them to Claude as tool definitions. Highlighted parameters are required. Tools marked UI declare an MCP App (_meta.ui.resourceUri) that the host renders with their result. On the 2026-07-28 protocol there is no session: every request carries its own version and capabilities in _meta.",
       }),
     );
   }
@@ -210,6 +403,7 @@ function activityGroup(calls) {
         h("li", { class: c.isError ? "err" : "" },
           icon(c.isError ? "alert" : "check", "state"),
           h("code", { text: c.name }),
+          c.rounds && h("span", { class: "ui-badge ask", title: "This call paused to ask you a question (input_required)" }, icon("ask"), "asked you"),
           h("span", { class: "args", text: summarizeArgs(c.input) }),
           h("span", { class: "ms", text: fmtMs(c.ms) }),
         ),
@@ -242,6 +436,242 @@ function errorCard(message, onRetry) {
   );
 }
 
+// ── Elicitation (Step 5): a server asks the user a question ─────
+//
+// The MCP server returned `input_required` with a form schema. Our backend pushes it here
+// over Server-Sent Events; we render a form; the answer goes back to the backend, which
+// hands it to the MCP SDK, which RETRIES the tool call with it. Claude isn't involved.
+//
+// The schema is deliberately limited (flat object; string / number / boolean / enum), so a
+// host can always render it without knowing anything about the server.
+
+let activeTurn = null; // { body, dots } of the reply that's currently being produced
+const askCards = new Map(); // elicitation id → { card, settle }
+
+const optionsOf = (schema) => {
+  if (Array.isArray(schema.oneOf)) return schema.oneOf.map((o) => ({ value: o.const, label: o.title ?? String(o.const) }));
+  if (Array.isArray(schema.anyOf) && schema.anyOf.every((o) => "const" in o)) return schema.anyOf.map((o) => ({ value: o.const, label: o.title ?? String(o.const) }));
+  if (Array.isArray(schema.enum)) return schema.enum.map((v, i) => ({ value: v, label: schema.enumNames?.[i] ?? String(v) }));
+  return null;
+};
+
+/** One form control for one schema property. Returns { el, read } where read() gives the value. */
+function askField(name, schema, required) {
+  const id = `ask-${name}-${Math.random().toString(36).slice(2, 7)}`;
+  const label = schema.title ?? name;
+  const hint = schema.description && h("span", { class: "ask-hint", text: schema.description });
+
+  // yes / no
+  if (schema.type === "boolean") {
+    const box = h("input", { type: "checkbox", id });
+    box.checked = schema.default === true;
+    return { el: h("label", { class: "ask-check", for: id }, box, h("span", {}, h("b", { text: label }), hint)), read: () => box.checked };
+  }
+
+  // multi-select: array of enum values → checkbox chips
+  if (schema.type === "array") {
+    const opts = optionsOf(schema.items ?? {}) ?? [];
+    const boxes = opts.map((o) => {
+      const box = h("input", { type: "checkbox", value: String(o.value) });
+      box.checked = Array.isArray(schema.default) && schema.default.includes(o.value);
+      return { box, o, el: h("label", { class: "chip-opt" }, box, h("span", { text: o.label })) };
+    });
+    return {
+      el: h("fieldset", { class: "ask-field" }, h("legend", {}, label, required && h("span", { class: "req", text: "*" })), hint, h("div", { class: "chip-row" }, boxes.map((b) => b.el))),
+      read: () => boxes.filter((b) => b.box.checked).map((b) => b.o.value),
+    };
+  }
+
+  // single choice → chips (radio buttons)
+  const opts = optionsOf(schema);
+  if (opts) {
+    const radios = opts.map((o) => {
+      const radio = h("input", { type: "radio", name: id, value: String(o.value), required: required || null });
+      radio.checked = schema.default === o.value;
+      return { radio, o, el: h("label", { class: "chip-opt" }, radio, h("span", { text: o.label })) };
+    });
+    return {
+      el: h("fieldset", { class: "ask-field" }, h("legend", {}, label, required && h("span", { class: "req", text: "*" })), hint, h("div", { class: "chip-row" }, radios.map((r) => r.el))),
+      read: () => radios.find((r) => r.radio.checked)?.o.value,
+    };
+  }
+
+  // free text / number
+  const numeric = schema.type === "number" || schema.type === "integer";
+  const inputType = numeric ? "number" : ({ email: "email", uri: "url", date: "date", "date-time": "datetime-local" })[schema.format] ?? "text";
+  const input = h("input", {
+    id, type: inputType, required: required || null,
+    min: schema.minimum, max: schema.maximum, step: schema.type === "integer" ? 1 : numeric ? "any" : null,
+    minlength: schema.minLength, maxlength: schema.maxLength, autocomplete: "off",
+  });
+  if (schema.default != null) input.value = String(schema.default);
+  return {
+    el: h("div", { class: "ask-field" }, h("label", { for: id }, label, required && h("span", { class: "req", text: "*" })), hint, input),
+    read: () => (input.value === "" ? undefined : numeric ? Number(input.value) : input.value),
+  };
+}
+
+const describeAnswer = (content, schema) =>
+  Object.entries(content ?? {})
+    .map(([k, v]) => {
+      const prop = schema?.properties?.[k] ?? {};
+      const opts = optionsOf(prop) ?? optionsOf(prop.items ?? {});
+      const shown = typeof v === "boolean" ? (v ? "yes" : "no") : Array.isArray(v) ? v.map((x) => opts?.find((o) => o.value === x)?.label ?? x).join(", ") : opts?.find((o) => o.value === v)?.label ?? String(v);
+      return `${prop.title ?? k}: ${shown}`;
+    })
+    .join(" · ");
+
+function elicitationCard(ev) {
+  const schema = ev.requestedSchema ?? { properties: {} };
+  const required = new Set(schema.required ?? []);
+  const fields = Object.entries(schema.properties ?? {}).map(([name, prop]) => ({ name, ...askField(name, prop, required.has(name)) }));
+  const status = h("span", { class: "ask-status", text: "Waiting for you" });
+  const form = h("form", { class: "ask-form", novalidate: null });
+  const card = h("section", { class: "ask-card", role: "group", "aria-label": `Question from ${ev.server}` },
+    h("header", { class: "ask-head" },
+      icon("ask"),
+      h("span", {}, h("b", { text: ev.server }), " is asking you"),
+      h("code", { class: "ask-via", title: "The tool that asked, and the MCP request it used", text: `${ev.tool} · elicitation/create` }),
+      status,
+      h("button", { type: "button", class: "ask-x", title: "Close without answering (cancel)", "aria-label": "Close without answering", onclick: () => answer("cancel") }, icon("close")),
+    ),
+    h("p", { class: "ask-msg", text: ev.message }),
+    form,
+  );
+  form.append(
+    ...fields.map((f) => f.el),
+    h("footer", { class: "ask-foot" },
+      h("span", { class: "ask-note" }, icon("shield"), `Your answer goes to ${ev.server}, not to Claude.`),
+      h("div", { class: "ask-actions" },
+        h("button", { type: "button", class: "btn ask-decline", text: "Decline", onclick: () => answer("decline") }),
+        h("button", { type: "submit", class: "btn ask-send", text: "Send answer" }),
+      ),
+    ),
+  );
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!form.reportValidity()) return;
+    const content = {};
+    for (const f of fields) {
+      const v = f.read();
+      if (v !== undefined) content[f.name] = v;
+    }
+    answer("accept", content);
+  });
+
+  let done = false;
+  async function answer(action, content) {
+    if (done) return;
+    done = true;
+    for (const el of card.querySelectorAll("button, input")) el.disabled = true;
+    try {
+      const r = await fetch(`/api/elicitation/${ev.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(action === "accept" ? { action, content } : { action }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `HTTP ${r.status}`);
+      settle(action, content);
+    } catch (err) {
+      settle("error", undefined, err.message);
+    }
+  }
+
+  // Collapse the form into a one-line record of what happened
+  function settle(action, content, detail) {
+    done = true;
+    const labels = { accept: "Answered", decline: "Declined", cancel: "Closed", timeout: "Expired", reset: "Cancelled", error: "Not sent" };
+    card.classList.add("settled", `is-${action}`);
+    status.textContent = labels[action] ?? action;
+    form.replaceWith(
+      h("div", { class: "ask-done" },
+        icon(action === "accept" ? "check" : "alert", "state"),
+        h("span", {
+          text:
+            action === "accept" ? describeAnswer(content, schema)
+            : action === "decline" ? "You declined. The server was told, and Claude only sees the tool's result."
+            : action === "error" ? detail ?? "Couldn't send the answer."
+            : action === "timeout" ? "No answer in time; the server was told the question was cancelled."
+            : "Closed without answering (cancel).",
+        }),
+      ),
+    );
+    askCards.delete(ev.id);
+  }
+
+  askCards.set(ev.id, { card, settle });
+  return card;
+}
+
+function showElicitation(ev) {
+  if (askCards.has(ev.id)) return; // already showing (e.g. the event stream reconnected)
+  const card = elicitationCard(ev);
+  if (activeTurn) {
+    activeTurn.body.insertBefore(card, activeTurn.dots.isConnected ? activeTurn.dots : null);
+  } else {
+    // Asked during an app's own tool call (no chat turn running): attach to the latest reply
+    const lastBody = [...thread.querySelectorAll(".assistant-body")].at(-1);
+    (lastBody ?? thread).append(card);
+  }
+  card.querySelector("input:not([type=checkbox]):not([type=radio])")?.focus({ preventScroll: true });
+  scrollToBottom();
+}
+
+function listenForServerEvents() {
+  const events = new EventSource("/api/events");
+  events.onmessage = (e) => {
+    let ev;
+    try { ev = JSON.parse(e.data); } catch { return; }
+    if (ev.type === "elicitation") showElicitation(ev);
+    if (ev.type === "elicitation_closed" && ev.reason !== "answered") askCards.get(ev.id)?.settle(ev.reason === "timeout" ? "timeout" : "reset");
+  };
+}
+
+/** Inspector: the rounds of one multi round-trip tools/call */
+function roundsView(rounds) {
+  if (!rounds?.length) return null;
+  return [
+    h("div", { class: "io-label" }, "Multi round-trip", h("span", { class: "dir", text: `${rounds.length} rounds of the same tools/call` })),
+    h("ol", { class: "rounds" },
+      rounds.map((r, i) => {
+        const asked = r.received?.inputRequests ? Object.entries(r.received.inputRequests) : [];
+        return h("li", {},
+          h("div", { class: "r-line" },
+            h("span", { class: "r-n", text: `Round ${i + 1}` }),
+            h("span", { class: "r-dir", text: "host → server" }),
+            h("span", { class: "r-body" },
+              h("code", { text: "tools/call" }),
+              r.sent.inputResponses && h("span", { class: "r-tag", text: "+ inputResponses" }),
+              r.sent.requestState && h("span", { class: "r-tag", title: r.sent.requestState, text: "+ requestState (echoed)" }),
+            ),
+          ),
+          r.received && h("div", { class: "r-line" },
+            h("span", { class: "r-n" }),
+            h("span", { class: "r-dir", text: "server → host" }),
+            h("span", { class: "r-body" },
+              h("span", { class: `rt ${r.received.resultType}`, text: r.received.resultType }),
+              asked.map(([key, req]) => h("span", { class: "r-tag", text: `asks “${key}” (${req.method ?? "?"})` })),
+              r.received.requestState && h("span", { class: "r-tag", title: r.received.requestState, text: "+ requestState (signed)" }),
+            ),
+          ),
+          r.answered && h("div", { class: "r-line r-user" },
+            h("span", { class: "r-n" }),
+            h("span", { class: "r-dir", text: "you → host" }),
+            h("span", { class: "r-body" },
+              h("span", { class: `rt ${r.answered.action}`, text: r.answered.action }),
+              r.answered.content && h("code", { class: "r-content", text: JSON.stringify(r.answered.content) }),
+            ),
+          ),
+        );
+      }),
+    ),
+    h("details", { class: "sample" },
+      h("summary", {}, icon("chevron", "chev"), "Raw rounds (as seen on the wire)"),
+      h("pre", { class: "io", html: highlightJson(rounds) }),
+    ),
+  ];
+}
+
 // ── MCP Apps: the host side ─────────────────────────────────────
 //
 //   1. GET the tool's ui:// resource (our server reads it from the MCP server)
@@ -272,7 +702,7 @@ function renderContextPill() {
 }
 
 /** Inspector entry for a tool call the APP made (no Claude involved) */
-function logAppCall({ appName, server, name, input, result, ms }) {
+function logAppCall({ appName, server, name, input, result, ms, rounds }) {
   totalCalls++;
   activityCount.textContent = String(totalCalls);
   activityEmpty.hidden = true;
@@ -298,6 +728,7 @@ function logAppCall({ appName, server, name, input, result, ms }) {
           ),
           h("div", { class: "io-label" }, "Arguments", h("span", { class: "dir", text: "app → host → server" })),
           h("pre", { class: "io", html: highlightJson(input ?? {}) }),
+          roundsView(rounds),
           h("div", { class: "io-label" }, isError ? "Error" : "Result", h("span", { class: "dir", text: "server → host → app" })),
           h("pre", { class: "io", text: textOf(result?.content) }),
           result?.structuredContent && [
@@ -467,8 +898,8 @@ function mountApp(call) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ server: call.server, name, arguments: args ?? {} }),
         });
-        const { result, ms } = await r.json();
-        logAppCall({ appName, server: call.server, name, input: args, result, ms });
+        const { result, ms, rounds } = await r.json();
+        logAppCall({ appName, server: call.server, name, input: args, result, ms, rounds });
         return result;
       };
 
@@ -577,12 +1008,14 @@ function logTurn(text, events, stats, contextSent = []) {
                 icon(c.isError ? "alert" : "check", "state"),
                 h("code", { text: c.name }),
                 c.ui && h("span", { class: "ui-badge", title: c.ui.resourceUri }, icon("app"), "UI"),
+                c.rounds && h("span", { class: "ui-badge ask", title: "Paused to ask you (input_required)" }, icon("ask"), `${c.rounds.length} rounds`),
                 h("span", { class: "srv", text: c.server }),
                 h("span", { class: "ms", text: fmtMs(c.ms) }),
                 icon("chevron", "chev"),
               ),
               h("div", { class: "io-label" }, "Arguments", h("span", { class: "dir", text: "host → server" })),
               h("pre", { class: "io", html: highlightJson(c.input) }),
+              roundsView(c.rounds),
               h("div", { class: "io-label" }, c.isError ? "Error" : c.ui ? "Text for Claude" : "Result", h("span", { class: "dir", text: c.ui ? "host → Claude" : "server → host" })),
               h("pre", { class: "io", text: c.result }),
               c.ui && [
@@ -618,6 +1051,7 @@ async function send(text, { via } = {}) {
   body.append(dots);
   turn.append(row);
   thread.append(turn);
+  activeTurn = { body, dots }; // Step 5: a server's question shows up inside this reply
   scrollToBottom();
 
   try {
@@ -639,6 +1073,7 @@ async function send(text, { via } = {}) {
     const msg = err instanceof TypeError ? "Couldn't reach the chatbot server. Is it running?" : err.message;
     body.append(errorCard(msg, () => { turn.remove(); busy = false; send(text, { via }); }));
   } finally {
+    activeTurn = null;
     busy = false;
     updateSend();
     scrollToBottom();
@@ -661,13 +1096,15 @@ input.addEventListener("keydown", (e) => {
   }
 });
 composer.addEventListener("submit", (e) => { e.preventDefault(); send(input.value); });
-$("#suggestions").addEventListener("click", (e) => {
-  const card = e.target.closest(".suggestion");
-  if (card) send(card.dataset.prompt);
+welcome.addEventListener("click", (e) => {
+  const card = e.target.closest("button.suggestion");
+  if (card?.dataset.prompt) send(card.dataset.prompt);
 });
 
 // ── New chat ────────────────────────────────────────────────────
-$("#new-chat").addEventListener("click", async () => {
+$("#new-chat").addEventListener("click", () => newChat());
+
+async function newChat() {
   if (busy) return;
   await teardownApps(); // give live MCP Apps a chance to clean up (ui/resource-teardown)
   pendingContext.clear();
@@ -681,7 +1118,7 @@ $("#new-chat").addEventListener("click", async () => {
   totalCalls = 0;
   activityCount.textContent = "0";
   input.focus();
-});
+}
 
 // ── Panel toggle + tabs ─────────────────────────────────────────
 const narrow = window.matchMedia("(max-width: 1100px)");
@@ -711,5 +1148,8 @@ for (const tab of document.querySelectorAll(".tab")) {
 // The page starts empty, so start the server-side conversation + order empty too
 // (otherwise a refresh would leave Claude remembering a chat you can't see).
 fetch("/api/reset", { method: "POST" }).catch(() => {});
+renderNav();
+renderWelcome();
+listenForServerEvents(); // Step 5: servers' questions (elicitation) arrive here
 loadStatus();
 input.focus();

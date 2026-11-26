@@ -42,6 +42,11 @@ export const SIZE_UPCHARGE: Record<Size, number> = { small: 0, medium: 0.5, larg
 export const MILK_UPCHARGE: Record<Milk, number> = { whole: 0, skim: 0, none: 0, oat: 0.6, almond: 0.6 };
 export const SHOT_PRICE = 0.75;
 
+/** Drinks made with milk — the ones where "which milk?" is a real question. */
+export function takesMilk(item: MenuItem): boolean {
+  return item.customizable && item.id !== "cold-brew";
+}
+
 export function findItem(id: string): MenuItem | undefined {
   return MENU.find((m) => m.id === id);
 }

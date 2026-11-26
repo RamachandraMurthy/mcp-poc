@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>MCP feature guide · MCP Beans</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☕</text></svg>" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/help.css" />
+  <script type="module" src="/help.js"></script>
+</head>
+<body class="help">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Back to the chat">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M10 2v2M14 2v2M6 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/></svg>
+      </span>
+      <span class="brand-text">
+        <span class="brand-name">MCP Beans</span>
+        <span class="brand-tag">Feature guide</span>
+      </span>
+    </a>
+    <div class="topbar-actions">
+      <a class="btn" href="/">
+        <svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>
+        <span>Back to chat</span>
+      </a>
+    </div>
+  </header>
+
+  <div class="help-layout">
+    <nav class="toc" aria-label="On this page">
+      <p class="toc-title">On this page</p>
+      <ol>
+        <li><a href="#overview">Overview</a></li>
+        <li><a href="#timeline">What's new since launch</a></li>
+        <li><a href="#protocol">The 2026-07-28 protocol</a></li>
+        <li><a href="#apps">MCP Apps</a></li>
+        <li><a href="#elicitation">Elicitation</a></li>
+        <li><a href="#tasks">Tasks</a></li>
+        <li><a href="#skills">Skills over MCP</a></li>
+        <li><a href="#choosing">Which one do I need?</a></li>
+        <li><a href="#reading">Further reading</a></li>
+      </ol>
+    </nav>
+
+    <main class="doc">
+      <!-- ── Overview ─────────────────────────────────────────── -->
+      <section id="overview" class="hero">
+        <p class="eyebrow">MCP feature guide</p>
+        <h1>What MCP can do now, and where each feature fits</h1>
+        <p class="lede">
+          MCP started in November 2024 with <b>tools, resources and prompts</b>. That's enough to put several data servers
+          behind one chatbot and let the model orchestrate them. Since then the protocol has added ways for a server to
+          <b>show UI</b>, <b>ask the user</b>, <b>run long jobs</b> and <b>teach the model</b>. This guide covers each one:
+          what it is, how it works on the wire, and when you'd use it on your own servers.
+        </p>
+
+        <div class="glance">
+          <a class="glance-card" href="#apps">
+            <span class="g-head"><span class="g-name">MCP Apps</span><span class="pill live">Live</span></span>
+            <span class="g-q">“Show the user a UI”</span>
+            <span class="g-sub">A tool ships interactive HTML that the host renders in the chat.</span>
+          </a>
+          <a class="glance-card" href="#elicitation">
+            <span class="g-head"><span class="g-name">Elicitation</span><span class="pill live">Live</span></span>
+            <span class="g-q">“Ask the user a question”</span>
+            <span class="g-sub">A tool pauses mid-call and the host collects an answer with a form.</span>
+          </a>
+          <a class="glance-card" href="#tasks">
+            <span class="g-head"><span class="g-name">Tasks</span><span class="pill next">Not built yet</span></span>
+            <span class="g-q">“This will take a while”</span>
+            <span class="g-sub">A tool call becomes a job the host polls until it finishes.</span>
+          </a>
+          <a class="glance-card" href="#skills">
+            <span class="g-head"><span class="g-name">Skills over MCP</span><span class="pill next">Not built yet</span></span>
+            <span class="g-q">“Here's how to use me well”</span>
+            <span class="g-sub">The server ships playbooks the model loads only when needed.</span>
+          </a>
+        </div>
+        <p class="legend"><span class="pill live">Live</span> works in this demo, so you can try it in the chat.
+          <span class="pill next">Not built yet</span> is explained here; the demo hasn't been built.</p>
+      </section>
+
+      <!-- ── Timeline ─────────────────────────────────────────── -->
+      <section id="timeline">
+        <h2>What's new since launch</h2>
+        <p>MCP versions are named by date. These are the milestones that matter if you last looked at MCP when it shipped.</p>
+        <ol class="timeline">
+          <li>
+            <time>Nov 2024</time>
+            <div><b>Launch</b> — tools, resources and prompts over stdio or HTTP+SSE. Servers could also ask the client for
+            sampling (an LLM call) and roots (folders).</div>
+          </li>
+          <li>
+            <time>2025</time>
+            <div><b>Remote servers grow up</b> — Streamable HTTP, OAuth-based authorization, tool annotations (read-only,
+            destructive…), <b>structured tool output</b> (<code>structuredContent</code> + <code>outputSchema</code>), and the first
+            version of <b>elicitation</b>. Late 2025 added <b>Tasks</b> as an experimental feature.</div>
+          </li>
+          <li>
+            <time>Jan 2026</time>
+            <div><b>MCP Apps</b> — the first official <em>extension</em>: tools can return interactive UI.</div>
+          </li>
+          <li class="major">
+            <time>Jul 28, 2026</time>
+            <div><b>Spec 2026-07-28</b> — the biggest revision since launch. It's often called "MCP 2.0", but the official name is the date.
+            The core is <b>stateless</b> (no <code>initialize</code>, no sessions), and server→client requests are replaced by
+            <b>Multi Round-Trip Requests</b>. Tasks becomes an extension, and roots, sampling and logging are deprecated.
+            Ships with v2 SDKs. <a href="#protocol">More ↓</a></div>
+          </li>
+          <li>
+            <time>Sep 2026</time>
+            <div><b>Skills extension</b> (SEP-2640) is finalized: servers can publish skills next to their tools.</div>
+          </li>
+          <li>
+            <time>Nov 24, 2026</time>
+            <div><b>MCP turns two</b> — Anthropic announced Claude support for <b>Tasks</b> and <b>Elicitation</b> (generally
+            available) and <b>Skills over MCP</b> (public beta), with file uploads to follow.
+            <span class="src">Reported by press coverage; check Anthropic's announcement for exact plan availability.</span></div>
+          </li>
+        </ol>
+      </section>
+
+      <!-- ── Protocol ──────────────────────────────────────────── -->
+      <section id="protocol">
+        <div class="sec-head">
+          <h2>The 2026-07-28 protocol</h2>
+          <span class="pill live">Live</span>
+        </div>
+        <p class="sec-lede">The foundation the new features sit on. Nothing looks different in the chat — the changes are in how the
+          host and server talk.</p>
+
+        <h3>What changed</h3>
+        <ul class="facts">
+          <li><b>No handshake, no session.</b> <code>initialize</code> / <code>initialized</code> and <code>Mcp-Session-Id</code>
+            are gone. Each request carries its own protocol version, client info and capabilities in <code>_meta</code>, so any
+            server instance can answer any request (plain round-robin load balancing works).</li>
+          <li><b><code>server/discover</code></b> lets a client ask what a server supports, whenever it wants.</li>
+          <li><b>Multi Round-Trip Requests (MRTR).</b> A server that needs more input returns <code>input_required</code>, and
+            the client retries the call with the answers. This replaces server→client requests that needed a held-open stream.
+            <a href="#elicitation">Elicitation</a> is built on it.</li>
+          <li><b>Cacheable lists.</b> <code>tools/list</code>, <code>resources/read</code> and the other list results carry
+            <code>ttlMs</code> and <code>cacheScope</code>.</li>
+          <li><b>Extensions framework.</b> MCP Apps, Tasks and Skills are official extensions, each identified by an id like
+            <code>io.modelcontextprotocol/ui</code>.</li>
+          <li><b>Deprecated</b> (still working for at least 12 months): roots, sampling, logging, the HTTP+SSE transport, and
+            dynamic client registration. Use tool parameters, direct LLM API calls, and stderr / OpenTelemetry instead.</li>
+          <li><b>Auth hardening</b> — closer alignment with OAuth 2.0 / OpenID Connect (issuer checks, credentials bound to their issuer).</li>
+        </ul>
+
+        <h3>What you can see in this POC</h3>
+        <p>The chatbot uses the v2 client with <code>versionNegotiation: { mode: "auto" }</code>. It talks to both kinds of server
+          and shows the difference in <b>Under the hood → MCP servers</b>:</p>
+        <div class="compare">
+          <figure>
+            <figcaption><span class="era legacy">2025-11-25 · legacy</span> coffee-shop-v1 (SDK 1.x)</figcaption>
+            <pre><code>→ initialize
+→ notifications/initialized
+→ tools/list
+  { "method": "tools/list", "id": 1 }</code></pre>
+          </figure>
+          <figure>
+            <figcaption><span class="era modern">2026-07-28 · stateless</span> coffee-shop-v2 (SDK 2.x)</figcaption>
+            <pre><code>→ tools/list
+  { "method": "tools/list", "params": { "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": { … },
+      "io.modelcontextprotocol/clientCapabilities": {
+        "extensions": { "io.modelcontextprotocol/ui": { … } } } } } }</code></pre>
+          </figure>
+        </div>
+        <p class="note">Where did <code>server/discover</code> go? On stdio the SDK runs the discover probe on a short-lived
+          sibling process, so the real session starts directly with <code>tools/list</code>. Run <code>npm run check:protocol</code>
+          to print both side by side.</p>
+
+        <h3>Migrating a server (TypeScript)</h3>
+        <ol class="steps">
+          <li><code>@modelcontextprotocol/sdk</code> → <code>@modelcontextprotocol/server</code> and
+            <code>@modelcontextprotocol/client</code> (2.x). Stdio transports live at <code>…/server/stdio</code> and
+            <code>…/client/stdio</code>.</li>
+          <li>Wrap input schemas in <code>z.object({ … })</code> (raw shapes are deprecated) and use zod ≥ 4.2.</li>
+          <li>Serve stdio with <code>serveStdio(() =&gt; buildServer())</code>. The factory serves both eras.</li>
+          <li>Stop relying on <code>initialize</code>. Read capabilities per request from <code>ctx.mcpReq.envelope</code>, and
+            keep state in explicit handles (an <code>order_id</code> argument) or a store instead of per-session memory.</li>
+          <li>Host side: <code>new Client(info, { versionNegotiation: { mode: "auto" } })</code>. The default is <code>"legacy"</code>,
+            which can't reach a 2026-only server.</li>
+          <li>MCP Apps: <code>@modelcontextprotocol/ext-apps</code> 2.x. The <code>ui/*</code> messages between host and app are unchanged.</li>
+        </ol>
+      </section>
+
+      <!-- ── MCP Apps ──────────────────────────────────────────── -->
+      <section id="apps">
+        <div class="sec-head">
+          <h2>MCP Apps</h2>
+          <span class="pill live">Live</span>
+          <a class="try" href="/#apps">Try it →</a>
+        </div>
+        <p class="sec-lede">A tool returns data <em>and</em> points to a UI. The host renders that UI in a sandboxed iframe, inside
+          the conversation. The UI can call the server's tools itself and keep the model informed.</p>
+
+        <h3>How it works</h3>
+        <ol class="seq">
+          <li><span class="actor actor-model">Claude</span><span class="to">→</span><span class="actor actor-host">Host</span><code>tool_use get_menu</code><span class="why">Model picks a tool, as usual</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tools/call get_menu</code><span class="why">Result: short text for Claude + structuredContent for the UI</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>resources/read ui://…/menu.html</code><span class="why">Because the tool declared _meta.ui.resourceUri</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-app">App</span><code>ui/initialize → tool-input → tool-result</code><span class="why">iframe sandbox + postMessage (AppBridge)</span></li>
+          <li><span class="actor actor-app">App</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tools/call add_to_order</code><span class="why">Through the host. 0 Claude calls</span></li>
+          <li><span class="actor actor-app">App</span><span class="to">→</span><span class="actor actor-host">Host</span><code>ui/update-model-context · ui/message</code><span class="why">Keeps Claude in the loop on the next turn</span></li>
+        </ol>
+
+        <h3>Key pieces</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Where</th><th>API</th><th>What it does</th></tr></thead>
+          <tbody>
+            <tr><td>Server</td><td><code>registerAppTool</code> + <code>_meta.ui.resourceUri</code></td><td>Links a tool to its UI</td></tr>
+            <tr><td>Server</td><td><code>registerAppResource</code> (<code>text/html;profile=mcp-app</code>)</td><td>Serves one self-contained HTML document</td></tr>
+            <tr><td>App</td><td><code>new App()</code> · <code>ontoolresult</code> · <code>callServerTool</code></td><td>Receives data, calls tools</td></tr>
+            <tr><td>App</td><td><code>updateModelContext</code> · <code>sendMessage</code></td><td>Tells Claude what happened / posts a chat message</td></tr>
+            <tr><td>Host</td><td><code>AppBridge</code> + <code>PostMessageTransport</code></td><td>Renders, sandboxes and brokers the app</td></tr>
+            <tr><td>Tool</td><td><code>_meta.ui.visibility: ["app"]</code></td><td>A tool only the UI can call; the model never sees it</td></tr>
+          </tbody>
+        </table></div>
+
+        <h3>Where you'd use it</h3>
+        <ul class="uses">
+          <li><b>Data you'd rather look at than read</b> — charts, maps, tables with sorting and filters. The model doesn't spend tokens re-typing rows.</li>
+          <li><b>Picking from many options</b> — product catalogs, record pickers, date and slot choosers.</li>
+          <li><b>Forms with live feedback</b> — configurators, budget sliders, “what-if” models.</li>
+          <li><b>Not for</b> simple answers a sentence can give, or hosts that can't render apps (always return useful text too).</li>
+        </ul>
+      </section>
+
+      <!-- ── Elicitation ───────────────────────────────────────── -->
+      <section id="elicitation">
+        <div class="sec-head">
+          <h2>Elicitation</h2>
+          <span class="pill live">Live</span>
+          <a class="try" href="/#elicitation">Try it →</a>
+        </div>
+        <p class="sec-lede">A tool can ask the <b>user</b> (not the model) for input partway through a call: a confirmation, a
+          choice, a missing detail. In 2026-07-28 this rides on Multi Round-Trip Requests: the server answers
+          <code>input_required</code>, the host asks the user, then retries the same call with the answers.</p>
+
+        <h3>How it works</h3>
+        <ol class="seq">
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tools/call checkout</code><span class="why">First attempt</span></li>
+          <li><span class="actor actor-server">Server</span><span class="to">→</span><span class="actor actor-host">Host</span><code>resultType: "input_required"</code><span class="why">inputRequests: a form schema (+ optional requestState)</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-user">User</span><code>form</code><span class="why">accept · decline · cancel</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tools/call checkout (retry)</code><span class="why">inputResponses + requestState echoed back, new request id</span></li>
+          <li><span class="actor actor-server">Server</span><span class="to">→</span><span class="actor actor-host">Host</span><code>normal result</code><span class="why">…or another input_required round</span></li>
+        </ol>
+
+        <h3>On the wire</h3>
+        <pre class="code"><code>// Server → host: "I need input"
+{ "result": {
+    "resultType": "input_required",
+    "inputRequests": {
+      "confirm": { "method": "elicitation/create", "params": {
+        "mode": "form",
+        "message": "Confirm your order: $6.60?",
+        "requestedSchema": { "type": "object",
+          "properties": { "name": { "type": "string", "title": "Name for the cup" } },
+          "required": ["name"] } } } },
+    "requestState": "&lt;opaque, server-signed&gt;" } }
+
+// The user's answer, sent back on the retry under the same key
+"confirm": { "action": "accept", "content": { "name": "Alex" } }</code></pre>
+
+        <h3>In the TypeScript SDK (v2)</h3>
+        <pre class="code"><code>import { inputRequired, acceptedContent } from "@modelcontextprotocol/server";
+
+server.registerTool("checkout", { inputSchema: z.object({}) }, async (_args, ctx) =&gt; {
+  const schema = z.object({ name: z.string() });
+  const answer = acceptedContent(ctx.mcpReq.inputResponses, "confirm", schema);
+  if (!answer) {
+    return inputRequired({
+      inputRequests: { confirm: inputRequired.elicit({ message: "Name for the cup?", requestedSchema: schema }) },
+    });
+  }
+  return { content: [{ type: "text", text: `Order placed for ${answer.name}` }] };
+});</code></pre>
+        <p class="note">On the client, the SDK can fulfil <code>input_required</code> automatically through your
+          <code>elicitation/create</code> handler and retry for you (<code>inputRequired.autoFulfill</code>, on by default).</p>
+
+        <h3>What you can see in this POC</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Tool</th><th>Asks when…</th><th>The form</th></tr></thead>
+          <tbody>
+            <tr><td><code>add_to_order</code></td><td>a milk drink is ordered without a milk</td><td>Milk: one choice, with upcharges in the labels</td></tr>
+            <tr><td><code>checkout</code></td><td>always (it's the confirmation)</td><td>Name for the cup (text), pickup (choice), “place my order” (yes/no)</td></tr>
+          </tbody>
+        </table></div>
+        <ul class="facts">
+          <li><b>In the chat</b>, the question appears inside Claude's reply while the turn is paused. It shows which server and tool
+            is asking, and that the answer goes to the server, not to Claude.</li>
+          <li><b>Under the hood</b>, the call shows an <span class="kbd-badge">N rounds</span> badge. Open it to see round 1
+            (<code>input_required</code> + the question), your answer, and round 2 (the retry with <code>inputResponses</code>).</li>
+          <li><b>checkout</b> also sends a signed <code>requestState</code> holding the total you were shown. If the order changes
+            before you answer, the server notices and asks again.</li>
+          <li><b>Decline</b> and <b>✕</b> (cancel) both leave the order unchanged. Claude only sees the tool's text result,
+            for example "The customer declined checkout".</li>
+          <li><code>npm run check:elicitation</code> runs both flows without a browser, with a scripted "user" answering.</li>
+        </ul>
+        <p class="note">How the host side works here: the MCP SDK calls our <code>elicitation/create</code> handler. The handler
+          pushes the form to the browser (Server-Sent Events) and waits for your answer, then the SDK retries the call itself.</p>
+
+        <h3>Rules worth knowing</h3>
+        <ul class="facts">
+          <li><b>Form mode</b> schemas are flat: string (email, uri, date, date-time formats), number/integer, boolean, single- or
+            multi-select enums. No nested objects.</li>
+          <li><b>URL mode</b> sends the user to a web page instead (sign-in, payment, consent). <b>Never</b> ask for passwords, API
+            keys or card numbers in a form.</li>
+          <li><code>requestState</code> round-trips through the client, so treat it as untrusted. Sign it (the SDK has
+            <code>createRequestStateCodec</code>).</li>
+          <li>Hosts should make clear which server is asking, and always let the user decline.</li>
+        </ul>
+
+        <h3>Where you'd use it</h3>
+        <ul class="uses">
+          <li><b>Confirm before acting</b> — “This query scans 2 TB. Run it?” or “Delete 340 records?”</li>
+          <li><b>Disambiguate</b> — “Which region: EMEA or APAC?” instead of letting the model guess.</li>
+          <li><b>Collect a missing parameter</b> the model can't know, like a cost center or ticket number.</li>
+          <li><b>Not for</b> anything the model could reasonably fill in itself; every form interrupts the user.</li>
+        </ul>
+      </section>
+
+      <!-- ── Tasks ─────────────────────────────────────────────── -->
+      <section id="tasks">
+        <div class="sec-head">
+          <h2>Tasks</h2>
+          <span class="pill next">Not built yet</span>
+        </div>
+        <p class="sec-lede">For work that takes longer than a request should. Instead of a result, the tool call returns a
+          <b>task</b>; the host polls it and collects the result when it's done. Since 2026-07-28 this is the
+          <code>io.modelcontextprotocol/tasks</code> extension.</p>
+
+        <h3>How it works</h3>
+        <ol class="seq">
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tools/call place_order</code><span class="why">Host declared the tasks extension in its capabilities</span></li>
+          <li><span class="actor actor-server">Server</span><span class="to">→</span><span class="actor actor-host">Host</span><code>resultType: "task"</code><span class="why">taskId, status, ttlMs, pollIntervalMs</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tasks/get</code><span class="why">Every pollIntervalMs: working… working…</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>tasks/update</code><span class="why">Only if the task paused in input_required</span></li>
+          <li><span class="actor actor-server">Server</span><span class="to">→</span><span class="actor actor-host">Host</span><code>status: "completed"</code><span class="why">The result is included in tasks/get</span></li>
+        </ol>
+
+        <div class="states" aria-label="Task states">
+          <span class="state working">working</span><span class="to">⇄</span><span class="state input">input_required</span><span class="to">→</span>
+          <span class="state done">completed</span><span class="state failed">failed</span><span class="state cancelled">cancelled</span>
+        </div>
+        <ul class="facts">
+          <li><code>tasks/get</code> polls (the default); <code>tasks/update</code> answers an <code>input_required</code> pause;
+            <code>tasks/cancel</code> asks the server to stop (cooperatively).</li>
+          <li>Push updates are optional: clients can opt in to <code>notifications/tasks</code> on a <code>subscriptions/listen</code> stream.</li>
+          <li>Servers should only hand a task to a client that declared support for the extension; others get a normal result.</li>
+          <li>In TypeScript the extension ships separately as <code>@modelcontextprotocol/ext-tasks</code> (0.x at the time of writing).</li>
+        </ul>
+
+        <h3>Where you'd use it</h3>
+        <ul class="uses">
+          <li><b>Reports and exports</b> that aggregate across datasets and take minutes.</li>
+          <li><b>Batch jobs</b> — reindexing, bulk updates, model training or scoring runs.</li>
+          <li><b>Anything with a human step</b> partway through (combine with elicitation via <code>input_required</code>).</li>
+          <li><b>Not for</b> calls that finish in a second or two; a normal result is simpler.</li>
+        </ul>
+      </section>
+
+      <!-- ── Skills ────────────────────────────────────────────── -->
+      <section id="skills">
+        <div class="sec-head">
+          <h2>Skills over MCP</h2>
+          <span class="pill next">Not built yet</span>
+        </div>
+        <p class="sec-lede">A server can publish <b>skills</b>: folders with a <code>SKILL.md</code> playbook (plus optional
+          supporting files) that teach the model how to do a job with the server's tools. Hosts load them
+          <b>progressively</b>, so a large library of skills costs almost nothing until one is used.</p>
+
+        <h3>How it works</h3>
+        <ol class="seq">
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>skills/list</code><span class="why">The catalog: each skill's URI, frontmatter, file list + digests</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-model">Claude</span><code>names + descriptions</code><span class="why">Only the short catalog goes into context</span></li>
+          <li><span class="actor actor-model">Claude</span><span class="to">→</span><span class="actor actor-host">Host</span><code>“load barista-allergens”</code><span class="why">The model decides a skill is relevant</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>resources/read skill://…/SKILL.md</code><span class="why">The full playbook, fetched only now</span></li>
+          <li><span class="actor actor-host">Host</span><span class="to">→</span><span class="actor actor-server">Server</span><code>resources/read skill://…/reference.md</code><span class="why">Supporting files only if the playbook needs them</span></li>
+        </ol>
+
+        <pre class="code"><code>skill://barista-allergens/SKILL.md
+---
+name: barista-allergens
+description: Recommend drinks and pastries that avoid a customer's allergens.
+---
+1. Ask which allergens to avoid if the customer hasn't said.
+2. Call get_menu, then exclude items containing them (see allergens.md).
+3. Offer milk swaps (oat / almond) before ruling a drink out.</code></pre>
+
+        <ul class="facts">
+          <li>Extension id <code>io.modelcontextprotocol/skills</code>. Servers implement <code>skills/list</code> and
+            <code>skills/get</code>. Files are ordinary MCP <b>resources</b> (usually <code>skill://</code> URIs).</li>
+          <li><code>SKILL.md</code> starts with YAML frontmatter containing at least <code>name</code> and <code>description</code>,
+            using the Agent Skills format.</li>
+          <li>Hosts verify each file's size and <code>sha256</code> digest, and need user approval before a skill runs code or
+            reads files from another server.</li>
+          <li>The TypeScript SDK has it built in: <code>@modelcontextprotocol/server/ext/skills</code>, plus
+            <code>loadSkills("./skills")</code> from <code>…/ext/skills/node</code>.</li>
+        </ul>
+
+        <h3>Where you'd use it</h3>
+        <ul class="uses">
+          <li><b>“How to query this dataset”</b> — join keys, naming conventions, which table is authoritative, known gotchas.</li>
+          <li><b>Multi-step procedures</b> across several tools: month-end reconciliation, incident triage.</li>
+          <li><b>Keeping your host's system prompt small</b> when you have many servers: each server documents itself.</li>
+          <li><b>Not for</b> facts that change per call (put those in tool results) or secrets.</li>
+        </ul>
+      </section>
+
+      <!-- ── Choosing ──────────────────────────────────────────── -->
+      <section id="choosing">
+        <h2>Which one do I need?</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>If you want to…</th><th>Use</th><th>Who's involved</th></tr></thead>
+          <tbody>
+            <tr><td>Let the model fetch or change data</td><td>Tools (since 2024)</td><td>Model ⇄ server</td></tr>
+            <tr><td>Show data the user should see and interact with</td><td><a href="#apps">MCP Apps</a></td><td>Server → user (UI), app ⇄ server</td></tr>
+            <tr><td>Get a decision or detail from the user mid-call</td><td><a href="#elicitation">Elicitation</a></td><td>Server → user, bypassing the model</td></tr>
+            <tr><td>Run something that takes minutes</td><td><a href="#tasks">Tasks</a></td><td>Host polls server</td></tr>
+            <tr><td>Teach the model how to use your server well</td><td><a href="#skills">Skills</a></td><td>Server → model, on demand</td></tr>
+            <tr><td>Scale out a remote server behind a load balancer</td><td><a href="#protocol">2026-07-28 stateless core</a></td><td>Every request self-contained</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <!-- ── Reading ───────────────────────────────────────────── -->
+      <section id="reading">
+        <h2>Further reading</h2>
+        <div class="links">
+          <div>
+            <h3>Protocol</h3>
+            <ul>
+              <li><a href="https://blog.modelcontextprotocol.io/posts/2026-07-28/">The 2026-07-28 specification (announcement)</a></li>
+              <li><a href="https://modelcontextprotocol.io/specification/2026-07-28/changelog">2026-07-28 changelog</a></li>
+              <li><a href="https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr">Multi Round-Trip Requests</a></li>
+              <li><a href="https://modelcontextprotocol.io">modelcontextprotocol.io</a></li>
+            </ul>
+          </div>
+          <div>
+            <h3>TypeScript SDK v2</h3>
+            <ul>
+              <li><a href="https://ts.sdk.modelcontextprotocol.io/v2/">SDK documentation</a></li>
+              <li><a href="https://ts.sdk.modelcontextprotocol.io/v2/migration/upgrade-to-v2">Upgrade from v1</a></li>
+              <li><a href="https://ts.sdk.modelcontextprotocol.io/v2/migration/support-2026-07-28.html">Supporting 2026-07-28</a></li>
+              <li><a href="https://github.com/modelcontextprotocol/typescript-sdk">typescript-sdk on GitHub</a></li>
+            </ul>
+          </div>
+          <div>
+            <h3>MCP Apps</h3>
+            <ul>
+              <li><a href="https://github.com/modelcontextprotocol/ext-apps">ext-apps repository &amp; examples</a></li>
+              <li><a href="https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx">MCP Apps specification</a></li>
+              <li><a href="https://apps.extensions.modelcontextprotocol.io/api/">API reference</a></li>
+              <li><a href="https://apps.extensions.modelcontextprotocol.io/api/documents/migrate-to-v2.html">Migrating to ext-apps v2</a></li>
+              <li><a href="https://claude.com/docs/connectors/building/mcp-apps/getting-started">Building MCP Apps for Claude</a></li>
+            </ul>
+          </div>
+          <div>
+            <h3>Elicitation &amp; Tasks</h3>
+            <ul>
+              <li><a href="https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation">Elicitation (2026-07-28)</a></li>
+              <li><a href="https://modelcontextprotocol.io/extensions/tasks/overview">Tasks extension overview</a></li>
+              <li><a href="https://github.com/modelcontextprotocol/ext-tasks">ext-tasks specification</a></li>
+            </ul>
+          </div>
+          <div>
+            <h3>Skills</h3>
+            <ul>
+              <li><a href="https://modelcontextprotocol.io/extensions/skills/overview">Skills extension overview</a></li>
+              <li><a href="https://modelcontextprotocol.io/seps/2640-skills-extension">SEP-2640: Skills Extension</a></li>
+              <li><a href="https://github.com/modelcontextprotocol/ext-skills">ext-skills specification</a></li>
+              <li><a href="https://agentskills.io/">Agent Skills format</a></li>
+            </ul>
+          </div>
+          <div>
+            <h3>News</h3>
+            <ul>
+              <li><a href="https://thenewstack.io/mcp-skills-tasks-claude/">As MCP turns two, Claude gets Skills over MCP… (The New Stack)</a></li>
+              <li><a href="https://blog.modelcontextprotocol.io/posts/sdk-betas-2026-07-28/">SDK betas for 2026-07-28</a></li>
+            </ul>
+          </div>
+        </div>
+        <p class="note">Status labels reflect this POC as of November 2026. Specs and SDKs move quickly, so check the linked pages for the latest.</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

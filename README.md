@@ -12,7 +12,10 @@ npm run chat:v1      # same chatbot, but connected to the text-only v1 server �
 npm run demo:v1      # scripted host: calls the v1 tools and prints results
 npm run inspect:v2   # open a server in MCP Inspector (debug tool); also inspect:v1
 npm run check:ui     # build the MCP App HTML and check it's self-contained
+npm run check:protocol  # connect to v1 (2025 era) and v2 (2026-07-28) and print what each negotiated
 ```
+
+Open http://localhost:3000/help.html for the feature guide.
 
 The chatbot needs a Claude API key: copy `.env.example` to `.env` and fill in `ANTHROPIC_API_KEY`.
 MCP servers the chatbot connects to are listed in `mcp-servers.json` (v2) / `mcp-servers.v1.json` (v1).
@@ -22,8 +25,8 @@ MCP servers the chatbot connects to are listed in `mcp-servers.json` (v2) / `mcp
 | File | What it is |
 |---|---|
 | `src/menu.ts` | Shared menu data, pricing and order state (used by every version) |
-| `src/server-v1.ts` | Step 1 — plain MCP server, text-only results |
-| `src/server-v2.ts` | Step 2 — same server as an MCP App (diff it against v1) |
+| `src/server-v1.ts` | Step 1 — plain MCP server, text-only results (stays on SDK 1.x = the "legacy era" example) |
+| `src/server-v2.ts` | Steps 2–4 — same server as an MCP App, on SDK v2 / spec 2026-07-28 |
 | `src/ui/menu.html` | The MCP App's markup + styles (card grid) |
 | `src/ui/menu-app.ts` | The MCP App's logic — runs in the iframe, talks to the host via `App` |
 | `src/ui/build.ts` | Bundles `menu-app.ts` + SDK into one self-contained HTML document |
@@ -33,7 +36,9 @@ MCP servers the chatbot connects to are listed in `mcp-servers.json` (v2) / `mcp
 | `src/chatbot/host-bridge.ts` | Browser bundle entry for `AppBridge` (the host side of MCP Apps) |
 | `src/chatbot/public/index.html` | Chat page layout: chat + "Under the hood" panel |
 | `src/chatbot/public/styles.css` | Styling (light/dark, responsive) |
-| `src/chatbot/public/app.js` | Browser logic: chat, Markdown, inspector, and mounting MCP Apps in iframes |
+| `src/chatbot/public/app.js` | Browser logic: chat, feature menu, Markdown, inspector, and mounting MCP Apps in iframes |
+| `src/chatbot/public/help.html` (+ `.css`, `.js`) | The feature guide: protocol, MCP Apps, Elicitation, Tasks, Skills |
+| `scripts/check-protocol.ts` | Connects to v1 and v2 and prints the era / opening / first request for each |
 | `mcp-servers.json` / `mcp-servers.v1.json` | Which MCP servers the chatbot connects to |
 
 ## Notes
@@ -97,6 +102,55 @@ The menu is now interactive: click a card → choose size / milk / shots (live p
 - Bug we hit: the host's message logger declared `const send = transport.send…` inside `mountApp`,
   shadowing the chat's `send()` — so `ui/message` "succeeded" but nothing appeared. Renamed to `transportSend`.
 
-**Version note:** `@modelcontextprotocol/ext-apps` 2.x targets the new split MCP SDK
-(`@modelcontextprotocol/server` / `client`). This project uses the classic `@modelcontextprotocol/sdk` 1.x,
-so it pins ext-apps **1.7.5** (the latest release for SDK 1.x).
+### Step 4 — The 2026-07-28 protocol ("MCP 2.0") and the v2 SDK
+Same app, new protocol. Nothing changes in the chat; the difference is how host and server talk.
+
+| | Before (SDK 1.x, 2025 era) | After (SDK 2.x, 2026-07-28) |
+|---|---|---|
+| Packages | `@modelcontextprotocol/sdk` | `@modelcontextprotocol/server` · `/client` (2.4) + `ext-apps` 2.0 |
+| Opening | `initialize` → `notifications/initialized` → … | straight to `tools/list` (no handshake, no session) |
+| Each request | bare `{ method, params }` | `params._meta` carries protocol version, client info, capabilities |
+| Server wiring | `server.connect(new StdioServerTransport())` | `serveStdio(() => buildServer())`, which serves both eras from one factory |
+| "Does the host do MCP Apps?" | once, in `oninitialized` | per request, from `ctx.mcpReq.envelope` |
+| Schemas | raw `{ field: z.x() }` | `z.object({ … })` |
+
+- The chatbot's client uses `versionNegotiation: { mode: "auto" }`. It probes with `server/discover` and falls back to
+  `initialize` for old servers. The default (`"legacy"`) can't reach a 2026-only server.
+- `server-v1.ts` deliberately stays on SDK 1.x as the "legacy" example; separate processes, so the two SDKs never mix.
+- See it: **Under the hood → MCP servers** shows the era, the opening messages, and the first request as sent;
+  `npm run check:protocol` connects to v1 and v2 side by side.
+- On stdio the `server/discover` probe runs on a short-lived sibling process, so the real session starts with `tools/list`.
+- ext-apps 2.x: the `ui/*` messages between host and app are unchanged; the app bundle grew (529 → 669 KB)
+  because `App` now extends the v2 client's `Protocol`.
+
+### Step 5 — Elicitation: the tool asks the user
+A tool can pause and ask the **user** something; the answer goes to the server, never through Claude.
+
+| Tool | Asks | Form |
+|---|---|---|
+| `add_to_order` | when a milk drink comes without a milk | one choice (whole / skim / oat / almond / none) |
+| `checkout` (new) | always, it's the confirmation | name for the cup · pickup time · "place my order" yes/no |
+
+How it flows on 2026-07-28 (a **multi round-trip request**):
+1. Host → server `tools/call checkout` → server answers `resultType: "input_required"` with
+   `inputRequests: { checkout: elicitation/create { message, requestedSchema } }` (+ a signed `requestState`).
+2. The client SDK calls our `elicitation/create` handler → the chatbot pushes the form to the browser
+   over Server-Sent Events (`/api/events`) and waits → the user answers (`POST /api/elicitation/:id`).
+3. The SDK **retries the same call** with `inputResponses` (+ `requestState` echoed back) → normal result.
+
+- Server code: `return inputRequired({ inputRequests: { key: inputRequired.elicit({...}) } })` on round 1,
+  then `acceptedContent(ctx.mcpReq.inputResponses, key, zodSchema)` / `inputResponse(...)` on round 2.
+- No server memory between rounds. Checkout puts the total you were shown in `requestState`, signed with
+  `createRequestStateCodec` (HMAC), and verified by `new McpServer(info, { requestState: { verify } })`.
+- Decline / cancel are answers too; the tool turns them into text Claude can act on ("The customer declined checkout").
+- The host declares `elicitation: { form: {} }`. Without it, both tools fall back to plain text for Claude.
+- Gotcha: the SDK runs the retry from the transport's message callback, so `AsyncLocalStorage` loses track
+  of which call is running. The hub tracks the active call per server instead.
+- See it: the **Elicitation** lesson in the chat; **Under the hood** → the call's "2 rounds" badge;
+  `npm run check:elicitation` runs both flows with a scripted user.
+
+### Feature menu + guide
+- The top bar has one "lesson" per feature: **MCP Apps** (live), **Elicitation** (Step 5), **Tasks** (Step 6),
+  **Skills** (Step 7). Each has a how-it-works strip and prompts to try. Deep links work: `/#tasks`.
+- `/help.html` is the feature guide: what changed since launch, each feature's wire flow, SDK snippets,
+  where to use it on your own data servers, and links for further reading.

@@ -14,8 +14,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { build } from "esbuild";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { McpHub } from "./mcp-hub.js";
+import type { CallToolResult } from "@modelcontextprotocol/client";
+import { randomUUID } from "node:crypto";
+import type { Response } from "express";
+import { McpHub, type ElicitationAsk, type WireRound } from "./mcp-hub.js";
+import type { ElicitResult } from "@modelcontextprotocol/client";
 
 const PORT = Number(process.env.PORT ?? 3000);
 const MODEL = "claude-opus-5-5";
@@ -32,10 +35,47 @@ Some tools show the customer an interactive view. When a tool result says its co
 already displayed, don't repeat it — just add a short, helpful line.
 A customer message may start with <app_context> blocks: the current state reported by an
 interactive app they are using (for example, items they added to the order by clicking).
-Treat it as up-to-date fact; the customer didn't type it, so don't quote it back verbatim.`;
+Treat it as up-to-date fact; the customer didn't type it, so don't quote it back verbatim.
+Some tools ask the customer directly with a form (for example which milk they want, or the
+checkout confirmation). Don't ask those questions yourself first: call the tool, and the tool
+result tells you what the customer chose — or that they declined, which you should respect.`;
 
 // ── 1. Connect to MCP servers ──────────────────────────────────────
 const hub = new McpHub();
+
+// ── STEP 5: Elicitation — forms go to the browser, answers come back ──
+// A server's question is pushed to the browser over Server-Sent Events (/api/events).
+// The user's answer arrives at POST /api/elicitation/:id and resolves the waiting promise;
+// the MCP SDK then retries the tool call with it. Claude never sees the form or the answer —
+// only the tool's final result.
+const ELICITATION_TIMEOUT_MS = 5 * 60_000;
+const eventClients = new Set<Response>();
+const pendingAsks = new Map<string, { resolve: (r: ElicitResult) => void; timer: NodeJS.Timeout; ask: ElicitationAsk }>();
+
+function broadcast(event: Record<string, unknown>): void {
+  const line = `data: ${JSON.stringify(event)}\n\n`;
+  for (const res of eventClients) res.write(line);
+}
+
+function settleAsk(id: string, result: ElicitResult, reason: "answered" | "timeout" | "reset"): boolean {
+  const pending = pendingAsks.get(id);
+  if (!pending) return false;
+  clearTimeout(pending.timer);
+  pendingAsks.delete(id);
+  pending.resolve(result);
+  broadcast({ type: "elicitation_closed", id, action: result.action, reason });
+  return true;
+}
+
+hub.onElicit = (ask) =>
+  new Promise<ElicitResult>((resolve) => {
+    if (eventClients.size === 0) return resolve({ action: "cancel" }); // nobody to ask
+    const id = randomUUID();
+    const timer = setTimeout(() => settleAsk(id, { action: "cancel" }, "timeout"), ELICITATION_TIMEOUT_MS);
+    pendingAsks.set(id, { resolve, timer, ask });
+    broadcast({ type: "elicitation", id, ...ask, expiresInMs: ELICITATION_TIMEOUT_MS });
+  });
+
 await hub.connectAll(path.resolve(CONFIG));
 
 // ── 2. Turn MCP tool definitions into Claude tool definitions ──────
@@ -83,6 +123,7 @@ type TraceEvent =
       ms: number;
       ui?: { resourceUri: string }; // MCP Apps: render this UI with the result
       mcpResult?: CallToolResult; // MCP Apps: the full result the UI receives (incl. structuredContent)
+      rounds?: WireRound[]; // STEP 5: multi round-trip — each request/response, and what the user answered
     }
   | { type: "assistant_text"; text: string };
 
@@ -169,6 +210,7 @@ async function runTurn(userText: string, appContext: AppContext[] = []): Promise
         isError: outcome.isError,
         ms: Date.now() - started,
         ...(resourceUri && outcome.raw ? { ui: { resourceUri }, mcpResult: outcome.raw } : {}),
+        ...("rounds" in outcome && outcome.rounds ? { rounds: outcome.rounds } : {}),
       });
       toolResults.push({ type: "tool_result", tool_use_id: block.id, content: outcome.text, is_error: outcome.isError });
     }
@@ -194,6 +236,7 @@ app.get("/api/status", (_req, res) => {
     model: MODEL,
     hasApiKey,
     config: CONFIG,
+    servers: hub.protocolInfo(), // Step 4: protocol era + opening messages per server
     tools: hub.listTools().map(({ server, tool }) => ({
       server,
       name: tool.name,
@@ -260,13 +303,42 @@ app.post("/api/app-tool-call", async (req, res) => {
   }
   try {
     const outcome = await hub.callTool(name, args);
-    res.json({ result: outcome.raw ?? { content: [{ type: "text", text: outcome.text }], isError: outcome.isError }, ms: Date.now() - started });
+    res.json({
+      result: outcome.raw ?? { content: [{ type: "text", text: outcome.text }], isError: outcome.isError },
+      ms: Date.now() - started,
+      rounds: outcome.rounds ?? null,
+    });
   } catch (err) {
     res.json({ result: { isError: true, content: [{ type: "text", text: `Tool failed: ${(err as Error).message}` }] }, ms: Date.now() - started });
   }
 });
 
+// STEP 5: the browser listens here for forms the servers want the user to fill in
+app.get("/api/events", (req, res) => {
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+  res.write(": connected\n\n");
+  eventClients.add(res);
+  // A page that (re)connects should see questions that are still waiting for an answer
+  for (const [id, { ask }] of pendingAsks) res.write(`data: ${JSON.stringify({ type: "elicitation", id, ...ask })}\n\n`);
+  const keepAlive = setInterval(() => res.write(": ping\n\n"), 25_000);
+  req.on("close", () => {
+    clearInterval(keepAlive);
+    eventClients.delete(res);
+  });
+});
+
+// STEP 5: the user's answer to a form — accept (with content), decline, or cancel
+app.post("/api/elicitation/:id", (req, res) => {
+  const action = String(req.body?.action ?? "");
+  if (!["accept", "decline", "cancel"].includes(action)) return res.status(400).json({ error: "action must be accept, decline or cancel" });
+  const content = action === "accept" && req.body?.content && typeof req.body.content === "object" ? req.body.content : undefined;
+  if (action === "accept" && !content) return res.status(400).json({ error: "accept needs content" });
+  const ok = settleAsk(String(req.params.id), { action, ...(content ? { content } : {}) } as ElicitResult, "answered");
+  res.status(ok ? 200 : 404).json(ok ? { ok: true } : { error: "This question is no longer waiting for an answer." });
+});
+
 app.post("/api/reset", async (_req, res) => {
+  for (const id of [...pendingAsks.keys()]) settleAsk(id, { action: "cancel" }, "reset");
   history = [];
   await hub.callTool("clear_order", {}).catch(() => {});
   res.json({ ok: true });

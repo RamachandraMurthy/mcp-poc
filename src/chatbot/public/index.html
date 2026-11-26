@@ -23,12 +23,17 @@
         </div>
       </div>
 
-      <div class="status" id="status" role="status">
-        <span class="dot"></span><span class="status-text">Connecting…</span>
-      </div>
+      <!-- Feature menu: one "lesson" per MCP feature. Built by app.js from FEATURES. -->
+      <nav class="features" id="features" aria-label="MCP features"></nav>
 
       <div class="topbar-actions">
+        <div class="status" id="status" role="status">
+          <span class="dot"></span><span class="status-text">Connecting…</span>
+        </div>
         <span class="badge" id="model" title="Claude model">—</span>
+        <a class="icon-btn" id="help-link" href="/help.html" title="Feature guide" aria-label="Open the feature guide">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.5v.7M12 17h.01"/></svg>
+        </a>
         <button class="icon-btn" id="toggle-panel" aria-label="Toggle under-the-hood panel" aria-pressed="true" title="Under the hood">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
         </button>
@@ -44,27 +49,8 @@
       <main class="chat">
         <div class="scroller" id="scroller">
           <div class="thread" id="thread" aria-live="polite">
-            <section class="welcome" id="welcome">
-              <div class="welcome-mark" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><path d="M10 2v2M14 2v2M6 2v2M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/></svg>
-              </div>
-              <h1 id="greeting">Good morning</h1>
-              <p>I'm your MCP Beans barista. Ask about the menu or just tell me what you'd like — I'll take care of the order.</p>
-              <div class="suggestions" id="suggestions">
-                <button class="suggestion" data-prompt="What's on the menu?">
-                  <span class="s-icon">📋</span><span class="s-title">What's on the menu?</span><span class="s-sub">Browse drinks &amp; pastries</span>
-                </button>
-                <button class="suggestion" data-prompt="I'd like a large oat latte with an extra shot">
-                  <span class="s-icon">☕</span><span class="s-title">Large oat latte, extra shot</span><span class="s-sub">Order with customizations</span>
-                </button>
-                <button class="suggestion" data-prompt="Add a butter croissant to my order">
-                  <span class="s-icon">🥐</span><span class="s-title">Add a butter croissant</span><span class="s-sub">Add something to eat</span>
-                </button>
-                <button class="suggestion" data-prompt="What's my order and total so far?">
-                  <span class="s-icon">🧾</span><span class="s-title">What's my total?</span><span class="s-sub">Review the order</span>
-                </button>
-              </div>
-            </section>
+            <!-- Welcome / lesson screen for the selected feature (filled in by app.js) -->
+            <section class="welcome" id="welcome" aria-live="polite"></section>
           </div>
         </div>
 
