@@ -20,6 +20,8 @@
 
 import express from "express";
 import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { build } from "esbuild";
@@ -30,7 +32,8 @@ import { McpHub, isTaskDone, type ElicitationAsk, type HubTask, type SkillFileRe
 import type { ElicitResult } from "@modelcontextprotocol/client";
 
 const PORT = Number(process.env.PORT ?? 3000);
-const MODEL = "claude-opus-5-5";
+// Haiku: fast and low-cost, plenty for a barista chatbot with a handful of tools
+const MODEL = "claude-haiku-5-5";
 const MAX_TOOL_ROUNDS = 10; // safety valve so a confused loop can't run forever
 const CONFIG = process.argv[2] ?? "mcp-servers.json"; // another config file can be passed on the command line
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -200,8 +203,26 @@ const hostBridgeJs = (
 // send them back unchanged each turn, as the API expects.
 let history: Anthropic.Beta.BetaMessageParam[] = [];
 
-const hasApiKey = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
+// Credentials: the SDK looks for them itself, in this order: ANTHROPIC_API_KEY,
+// ANTHROPIC_AUTH_TOKEN, then the login saved by `ant auth login`. The login is
+// the recommended way: no long-lived key sits on disk next to the code.
+function credentialSource(): string | null {
+  if (process.env.ANTHROPIC_API_KEY) return "API key from environment";
+  if (process.env.ANTHROPIC_AUTH_TOKEN) return "auth token from environment";
+  if (process.env.ANTHROPIC_FEDERATION_RULE_ID) return "workload identity federation";
+  const configDir =
+    process.env.ANTHROPIC_CONFIG_DIR ??
+    (process.platform === "win32"
+      ? path.join(process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"), "Anthropic")
+      : path.join(os.homedir(), ".config", "anthropic"));
+  const credsDir = path.join(configDir, "credentials");
+  const loggedIn = fs.existsSync(credsDir) && fs.readdirSync(credsDir).some((f) => f.endsWith(".json"));
+  return loggedIn ? "ant auth login" : null;
+}
+const credentials = credentialSource();
+const hasApiKey = credentials !== null; // field name kept for the browser UI: "has credentials"
 const anthropic = hasApiKey ? new Anthropic() : null;
+const LOGIN_HINT = "Run `ant auth login` in a terminal, then restart.";
 
 // What we report back to the browser so you can SEE what happened
 type TraceEvent =
@@ -245,7 +266,7 @@ interface TaskUpdateSent {
 }
 
 async function runTurn(userText: string, appContext: AppContext[] = []): Promise<{ events: TraceEvent[]; stats: TurnStats; taskUpdates: TaskUpdateSent[] }> {
-  if (!anthropic) throw new Error("No API key. Add ANTHROPIC_API_KEY to .env and restart.");
+  if (!anthropic) throw new Error(`Not signed in to Anthropic. ${LOGIN_HINT}`);
   // Tasks: tasks that ended since the last message — Claude hears about them now
   const ended = [...taskUpdatesForClaude.values()];
   taskUpdatesForClaude.clear();
@@ -270,9 +291,8 @@ async function runTurn(userText: string, appContext: AppContext[] = []): Promise
       tools: claudeTools,
       messages: history,
       output_config: { effort: "low" }, // simple chat → low effort keeps it fast
-      // If a safety classifier declines, retry on a fallback model automatically
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
+      // Haiku has no server-side fallback: a declined request is handled below
+      // (stop_reason "refusal").
     });
 
     stats.claudeCalls++;
@@ -406,7 +426,9 @@ app.post("/api/chat", async (req, res) => {
     if (history.at(-1)?.role === "user") history.pop();
     const message =
       err instanceof Anthropic.AuthenticationError
-        ? "Invalid API key — check ANTHROPIC_API_KEY in .env."
+        ? credentials === "ant auth login"
+          ? `Your Anthropic login has expired or was revoked. ${LOGIN_HINT}`
+          : "Your Anthropic credentials were rejected. Check the key, or remove it and use `ant auth login`."
         : err instanceof Anthropic.RateLimitError
           ? "Rate limited — wait a moment and try again."
           : err instanceof Anthropic.APIError
@@ -487,10 +509,15 @@ app.post("/api/reset", async (_req, res) => {
   res.json({ ok: true });
 });
 
+// Listen on this machine only. The chatbot spends YOUR Anthropic login, so other
+// computers on the network must not be able to reach it.
 app
-  .listen(PORT, () => {
+  .listen(PORT, "127.0.0.1", () => {
     console.log(`☕ Chatbot running at http://localhost:${PORT}`);
-    if (!hasApiKey) console.log("⚠ No ANTHROPIC_API_KEY found — add it to .env and restart.");
+    if (!credentials) console.log(`⚠ Not signed in to Anthropic. ${LOGIN_HINT}`);
+    else console.log(`🔑 Anthropic credentials: ${credentials}`);
+    if (credentials === "API key from environment")
+      console.log("  Tip: a key in .env is readable by any tool or package on this machine. `ant auth login` avoids that.");
   })
   .on("error", (err: NodeJS.ErrnoException) => {
     // Fail loudly instead of silently leaving an old process answering requests

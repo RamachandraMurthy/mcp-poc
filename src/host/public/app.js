@@ -296,7 +296,7 @@ async function loadStatus() {
     const servers = [...new Set(s.tools.map((t) => t.server))];
     if (!s.hasApiKey) {
       status.className = "status warn";
-      $(".status-text", status).textContent = "No API key — add it to .env";
+      $(".status-text", status).textContent = "Not signed in — run ant auth login";
     } else {
       status.className = "status ok";
       $(".status-text", status).textContent = `${servers.join(", ")} · ${plural(s.tools.length, "tool")}`;
